@@ -88,9 +88,22 @@
   }
 
   // ---------- trainer progress sheet (Google Sheets, see sync/Code.gs) ----------
+  // When a sheet is connected it is the source of truth: progress is saved there and loaded back from there.
+  // The browser keeps a cache so the site stays fast and works offline; unsaved changes are flagged "dirty"
+  // and pushed when the sheet is reachable again.
   const SYNC = window.CCA_SYNC || {};
-  const syncOn = () => !!(SYNC.url && me());
-  let syncTimer = null; let syncPending = false;
+  const KEY_SYNC = 'cca_sync_state';
+  const syncState = store.get(KEY_SYNC) || {};
+  const setSync = (id, v) => { syncState[id] = Object.assign(syncState[id] || {}, v); store.set(KEY_SYNC, syncState); };
+  let LOADING = null; // trainee id whose progress is being loaded from the sheet
+  const syncOn = () => !!(SYNC.url && me() && LOADING !== me().id);
+  let syncTimer = null; let syncPending = false; let saveSeq = 0; let offlineWarned = false;
+  async function api(body) {
+    const r = await fetch(SYNC.url, { method: 'POST', body: JSON.stringify(Object.assign({ key: SYNC.key }, body)), headers: { 'Content-Type': 'text/plain;charset=utf-8' } });
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.error || 'failed');
+    return d;
+  }
   function progressSummary() {
     let terms = 0; let termsAll = 0; let qz = 0; let qzAll = 0; let games = 0; let gamesAll = 0; let labs = 0; let labsAll = 0;
     const per = []; const tests = [];
@@ -121,18 +134,95 @@
     clearTimeout(syncTimer); syncTimer = null;
     if (!syncOn()) return;
     syncPending = false;
-    const body = syncPayload();
+    const id = me().id; const seq = saveSeq; const body = syncPayload();
+    // the page is closing: fire and forget (stays "dirty", so it's pushed again next visit to be sure)
     if (beacon && navigator.sendBeacon) { navigator.sendBeacon(SYNC.url, new Blob([body], { type: 'text/plain;charset=utf-8' })); return; }
     // text/plain keeps this a "simple" request (no CORS preflight), which Apps Script web apps accept
     fetch(SYNC.url, { method: 'POST', body, headers: { 'Content-Type': 'text/plain;charset=utf-8' } })
-      .catch(() => fetch(SYNC.url, { method: 'POST', body, mode: 'no-cors', headers: { 'Content-Type': 'text/plain;charset=utf-8' } }))
-      .catch(() => { syncPending = true; }); // offline: try again with the next save
+      .then((r) => r.json()).then((d) => {
+        if (!d.ok) throw new Error(d.error);
+        if (seq === saveSeq) setSync(id, { dirty: false, synced: Date.now() });
+        if (offlineWarned) { offlineWarned = false; toast('☁️ Back online: progress saved'); }
+      })
+      .catch(() => {
+        syncPending = true; clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 30000);
+        if (!offlineWarned) { offlineWarned = true; toast("⚠️ Couldn't reach the progress sheet. Your progress is kept on this computer and will be saved when you're back online.", 4500); }
+      });
   }
   function scheduleSync() {
     if (!syncOn()) return;
-    syncPending = true; clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 8000);
+    syncPending = true; clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 4000);
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && syncPending) syncNow(true); });
+  window.addEventListener('online', () => { const p = me(); if (p && (syncState[p.id] || {}).dirty) syncNow(); });
+
+  // Load a trainee's progress from the sheet, unless this computer has newer unsaved changes (then push those).
+  function pullOrPush(id) {
+    if (!SYNC.url || !id) return;
+    const st = syncState[id]; const hasLocal = !!store.get(progKey(id));
+    if ((st && st.dirty) || (!st && hasLocal)) { syncNow(); return; }
+    const blocking = !hasLocal; // nothing on this computer yet: show a loading screen
+    if (blocking) { LOADING = id; rerender(); }
+    const seq = saveSeq;
+    api({ action: 'load', id }).then((d) => {
+      if (LOADING === id) LOADING = null;
+      if (!d.found) {
+        // the trainee was removed by a trainer (or never reached the sheet)
+        if (st || blocking) { forgetLocal(id); toast('This trainee is no longer on the trainee list.', 3000); location.hash = '#/who'; rerender(); }
+        else syncNow();
+        return;
+      }
+      if (!blocking && (saveSeq !== seq || (syncState[id] || {}).dirty)) return; // new progress made meanwhile wins
+      applyServer(id, d, blocking);
+    }).catch(() => {
+      if (LOADING === id) { LOADING = null; toast("⚠️ Couldn't load your progress from the sheet. Check your connection and pick your name again.", 4000); location.hash = '#/who'; rerender(); }
+    });
+  }
+  function applyServer(id, d, force) {
+    const p = profiles.list.find((x) => x.id === id); if (!p) return;
+    if (d.profile) { if (d.profile.name) p.name = String(d.profile.name); if (d.profile.avatar) p.avatar = String(d.profile.avatar); if (d.profile.created) p.created = new Date(d.profile.created).getTime() || p.created; }
+    if (d.updated) p.last = new Date(d.updated).getTime() || p.last;
+    const fresh = Object.assign(emptyProgress(), d.progress || {});
+    const changed = JSON.stringify(fresh) !== JSON.stringify(store.get(progKey(id)));
+    store.set(progKey(id), fresh); setSync(id, { dirty: false, synced: Date.now() }); saveProfiles();
+    if (profiles.current === id) { P = fresh; renderTopbar(); if (changed || force) { resetUi(); rerender(); } }
+  }
+  function forgetLocal(id) {
+    profiles.list = profiles.list.filter((x) => x.id !== id); store.del(progKey(id));
+    delete syncState[id]; store.set(KEY_SYNC, syncState);
+    if (profiles.current === id) { profiles.current = null; P = emptyProgress(); resetUi(); }
+    saveProfiles(); renderTopbar();
+  }
+  // Name / avatar changes go straight to the sheet.
+  function pushProfile(p) {
+    if (!SYNC.url) return;
+    api({ action: 'profile', id: p.id, name: p.name, avatar: avatar(p) }).catch(() => { if (p.id === profiles.current) scheduleSync(); });
+    const r = ROSTER.list && ROSTER.list.find((x) => x.id === p.id); if (r) { r.name = p.name; r.avatar = avatar(p); }
+  }
+  // The trainee list from the sheet (for "Who's learning?")
+  const ROSTER = { list: null, loading: false, err: '', at: 0 };
+  function loadRoster(force) {
+    if (!SYNC.url || ROSTER.loading || (!force && Date.now() - ROSTER.at < 15000)) return;
+    ROSTER.loading = true; ROSTER.err = ''; ROSTER.at = Date.now();
+    api({ action: 'roster' }).then((d) => {
+      ROSTER.list = (d.trainees || []).map((r) => ({ id: String(r.id), name: String(r.name || '?'), avatar: r.avatar ? String(r.avatar) : '', updated: r.updated, xp: Number(r.xp) || 0, overall: Number(r.overall) || 0 }));
+      // trainees removed from the sheet by a trainer disappear from this computer too
+      const ids = new Set(ROSTER.list.map((r) => r.id));
+      profiles.list.filter((p) => !ids.has(p.id) && syncState[p.id] && !syncState[p.id].dirty).forEach((p) => forgetLocal(p.id));
+    }).catch(() => { ROSTER.err = "Couldn't load the trainee list from the progress sheet. Showing trainees on this computer."; })
+      .finally(() => { ROSTER.loading = false; if (app.querySelector('.who')) rerender(); });
+  }
+  async function removeTrainee(id, name) {
+    if (!confirm(`Remove trainee “${name}”?\n\nThis deletes their progress and test answers from the progress sheet and from the site, for everyone. It cannot be undone.`)) return false;
+    try {
+      if (SYNC.url) await api({ action: 'delete', password: trainerPw, id });
+    } catch (e) { toast('❌ ' + (TR_ERR[e.message] || `Couldn't remove the trainee (${e.message}).`), 3500); return false; }
+    forgetLocal(id);
+    if (ROSTER.list) ROSTER.list = ROSTER.list.filter((r) => r.id !== id);
+    if (TR.data) TR.data.trainees = (TR.data.trainees || []).filter((r) => String(r['Trainee ID']) !== id);
+    toast(`🗑 ${name} removed`);
+    return true;
+  }
 
   // ---------- trainer mode ----------
   // The trainer password is checked by the Apps Script (Script property TRAINER_PASSWORD), never stored in the site.
@@ -148,13 +238,9 @@
     'no trainer password': 'The sheet has no trainer password yet. In Apps Script: ⚙️ Project Settings → Script properties → add TRAINER_PASSWORD.',
     'too many tries': '⏳ Too many wrong tries. Wait 10 minutes and try again.',
     'no profile': 'The sheet is running an older script. Paste the new sync/Code.gs into Apps Script and redeploy (Manage deployments → Edit → New version).',
+    'no id': 'The sheet is running an older script. Paste the new sync/Code.gs into Apps Script and redeploy (Manage deployments → Edit → New version).',
   };
-  async function trainerFetch(pw) {
-    const r = await fetch(SYNC.url, { method: 'POST', body: JSON.stringify({ action: 'list', key: SYNC.key, password: pw }), headers: { 'Content-Type': 'text/plain;charset=utf-8' } });
-    const d = await r.json();
-    if (!d.ok) throw new Error(d.error || 'failed');
-    return d;
-  }
+  const trainerFetch = (pw) => api({ action: 'list', password: pw });
   const trErr = (e) => TR_ERR[e.message] || `Couldn't reach the progress sheet (${e.message}). Check your connection and try again.`;
   const onTrainerPage = () => /^#\/trainer/.test(location.hash);
   function trainerLoad() {
@@ -175,8 +261,9 @@
     renderTopbar(); if (!quiet) toast('🔒 Trainer mode locked');
   }
   const saveP = () => {
-    const p = me(); if (!p) return;
-    store.set(progKey(p.id), P); p.last = Date.now(); saveProfiles(); scheduleSync();
+    const p = me(); if (!p || LOADING === p.id) return;
+    store.set(progKey(p.id), P); p.last = Date.now(); saveProfiles();
+    if (SYNC.url) { saveSeq++; setSync(p.id, { dirty: true }); scheduleSync(); }
   };
   function selectProfile(id) {
     profiles.current = id; saveProfiles(); P = loadProgress(id); resetUi(); renderTopbar();
@@ -184,7 +271,7 @@
   function createProfile(name) {
     const id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     profiles.list.push({ id, name, created: Date.now(), last: Date.now() });
-    selectProfile(id); return id;
+    selectProfile(id); saveP(); syncNow(); ROSTER.at = 0; return id;
   }
   const AVATARS = ['🦊', '🐼', '🐙', '🦉', '🐢', '🐧', '🦄', '🐝', '🐬', '🦁', '🐸', '🐨'];
   // the trainee's chosen avatar, or one derived from their name until they pick
@@ -352,6 +439,9 @@
     const page = ['glossary', 'progress', 'arcade', 'who'].includes(parts[0]) ? parts[0] : '';
     document.querySelectorAll('.topnav a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#/' + page));
     if (parts[0] === 'trainer') return renderTrainer(parts[1] ? decodeURIComponent(parts[1]) : null);
+    if (LOADING && me() && LOADING === me().id && parts[0] !== 'who') {
+      cur = null; app.innerHTML = `<div class="placeholder"><div class="trophy spin-slow">☁️</div><h2>Loading ${esc(me().name)}'s progress…</h2><p class="muted">Fetching it from the progress sheet.</p></div>`; return;
+    }
     if (!me() || parts[0] === 'who') return renderWho();
     if (parts[0] === 'c') {
       const ch = course.chapters.find((c) => c.id === parts[1]);
@@ -1331,27 +1421,48 @@
   }
 
   // ---------- TRAINEES ----------
+  // Everyone on the "Who's learning?" page: the sheet's trainee list (plus anyone on this computer not saved there yet).
+  function whoEntries() {
+    const local = (p) => { const prog = loadProgress(p.id); return { id: p.id, name: p.name, av: avatar(p), xp: prog.xp, pct: overallPct(prog), last: p.last, local: true, unsaved: !!SYNC.url && (!syncState[p.id] || syncState[p.id].dirty) }; };
+    if (!SYNC.url || !ROSTER.list) return profiles.list.map(local);
+    const out = ROSTER.list.map((r) => {
+      const p = profiles.list.find((x) => x.id === r.id);
+      if (p && store.get(progKey(p.id))) return Object.assign(local(p), { unsaved: false, last: Math.max(p.last || 0, new Date(r.updated || 0).getTime() || 0) });
+      return { id: r.id, name: r.name, av: r.avatar || avatar({ name: r.name }), xp: r.xp, pct: Math.round(r.overall * 100), last: new Date(r.updated || 0).getTime() || 0, local: false };
+    });
+    profiles.list.filter((p) => !ROSTER.list.some((r) => r.id === p.id)).forEach((p) => out.push(local(p)));
+    return out;
+  }
   function renderWho() {
     cur = null;
-    const cards = profiles.list.slice().sort((a, b) => (b.last || 0) - (a.last || 0)).map((p) => {
-      const prog = loadProgress(p.id); const lvl = Math.floor(prog.xp / XP_PER_LEVEL) + 1;
-      return `<div class="who-card ${p.id === profiles.current ? 'on' : ''}">
-        <button class="who-pick" data-act="whoPick" data-id="${esc(p.id)}"><span class="who-av">${avatar(p)}</span>
-          <b>${esc(p.name)}</b><small>Lv ${lvl} · ⭐ ${prog.xp} XP · ${overallPct(prog)}% done</small>
-          <span class="mini-bar"><i style="width:${overallPct(prog)}%"></i></span><small class="muted">Last active ${fmtDate(p.last)}</small></button>
-        <div class="who-tools"><button class="icon-btn" data-act="whoAvatar" data-id="${esc(p.id)}" title="Change avatar">🎨</button><button class="icon-btn" data-act="whoRename" data-id="${esc(p.id)}" title="Rename">✏️</button><button class="icon-btn danger" data-act="whoDel" data-id="${esc(p.id)}" title="Delete trainee">🗑</button></div>
+    if (SYNC.url) loadRoster();
+    const waiting = SYNC.url && !ROSTER.list && ROSTER.loading;
+    const cards = whoEntries().sort((a, b) => (b.last || 0) - (a.last || 0)).map((e) => {
+      const lvl = Math.floor(e.xp / XP_PER_LEVEL) + 1;
+      const tools = (e.local ? `<button class="icon-btn" data-act="whoAvatar" data-id="${esc(e.id)}" title="Change avatar">🎨</button><button class="icon-btn" data-act="whoRename" data-id="${esc(e.id)}" title="Rename">✏️</button>` : '')
+        + (!SYNC.url || isTrainer() ? `<button class="icon-btn danger" data-act="whoDel" data-id="${esc(e.id)}" data-name="${esc(e.name)}" title="${SYNC.url ? 'Remove trainee (trainer)' : 'Delete trainee'}">🗑</button>` : '');
+      return `<div class="who-card ${e.id === profiles.current ? 'on' : ''}">
+        <button class="who-pick" data-act="whoPick" data-id="${esc(e.id)}"><span class="who-av">${esc(e.av)}</span>
+          <b>${esc(e.name)}</b><small>Lv ${lvl} · ⭐ ${e.xp} XP · ${e.pct}% done</small>
+          <span class="mini-bar"><i style="width:${e.pct}%"></i></span><small class="muted">${e.unsaved ? '⏳ Not saved to the sheet yet' : `Last active ${fmtDate(e.last)}`}</small></button>
+        ${tools ? `<div class="who-tools">${tools}</div>` : ''}
       </div>`;
     }).join('');
+    const lead = SYNC.url
+      ? 'Pick your name to continue, or add yourself. No password needed. Your progress is saved to the team\'s progress sheet, so you can continue on any computer, and your trainers can follow along.'
+      : 'Pick your name to continue, or add yourself. Progress is tracked per trainee in this browser. No password needed.';
     app.innerHTML = `<div class="who">
-      <div class="g-head">${MASCOT}<div><h1>👋 Who's learning?</h1><p class="lead">Pick your name to continue, or add yourself. Progress is tracked per trainee in this browser. No password needed.${SYNC.url ? ' Your progress is shared with your trainers.' : ''}</p></div></div>
+      <div class="g-head">${MASCOT}<div><h1>👋 Who's learning?</h1><p class="lead">${lead}</p></div></div>
       <form class="who-new" id="whoForm"><input id="whoName" class="search" maxlength="40" placeholder="Your full name" autocomplete="off" dir="auto" required>
         <button class="btn big" style="--c:#59C059" type="submit">+ Start as new trainee</button></form>
-      ${cards ? `<h2>Trainees on this computer</h2><div class="who-grid">${cards}</div>` : ''}
-      <p class="hint small">Using another computer? Export your progress from <b>📈 My progress</b> and import it there. <button type="button" class="linkbtn" data-act="progImport">Import a progress file</button></p>
+      ${ROSTER.err ? `<p class="err">${esc(ROSTER.err)}</p>` : ''}
+      ${waiting ? '<p class="muted">⏳ Loading the trainee list…</p>' : cards ? `<h2>${SYNC.url ? 'Trainees' : 'Trainees on this computer'}</h2><div class="who-grid">${cards}</div>` : ''}
+      ${isTrainer() && SYNC.url ? '<p class="hint small">🧑‍🏫 Trainer mode: use 🗑 on a card to remove a trainee.</p>' : ''}
+      <p class="hint small">${SYNC.url ? 'Have a progress file from before? ' : 'Using another computer? Export your progress from <b>📈 My progress</b> and import it there. '}<button type="button" class="linkbtn" data-act="progImport">Import a progress file</button></p>
     </div>`;
     $('#whoForm').addEventListener('submit', (e) => {
       e.preventDefault(); const name = $('#whoName').value.trim(); if (!name) return;
-      if (profiles.list.some((p) => p.name.toLowerCase() === name.toLowerCase()) && !confirm(`There's already a trainee called “${name}”. Create another one anyway?`)) return;
+      if (whoEntries().some((p) => p.name.toLowerCase() === name.toLowerCase()) && !confirm(`There's already a trainee called “${name}”. If that's you, pick your name from the list instead.\n\nCreate another trainee with this name anyway?`)) return;
       createProfile(name); toast(`Welcome, ${name}! 🎉`, 2200); confetti(80); location.hash = '#/';
     });
   }
@@ -1393,7 +1504,7 @@
     if (!isTrainer()) { app.innerHTML = trainerLogin_screen(); setTimeout(() => { const i = $('#trainerPw'); if (i) i.focus(); }, 30); return; }
     if (!TR.data && !TR.loading && !TR.err) { trainerLoad(); return; }
     const head = `<div class="tr-head"><div><h1>🧑‍🏫 Trainer dashboard</h1><p class="lead">${TR.data ? `Live from the progress sheet · loaded ${esc(new Date(TR.data.at).toLocaleTimeString())}` : 'Loading the progress sheet…'}</p></div>
-      <div class="row"><button class="btn sm" style="--c:#5CB1D6" data-act="trRefresh" ${TR.loading ? 'disabled' : ''}>${TR.loading ? '⏳ Loading…' : '↻ Refresh'}</button>
+      <div class="row"><a class="btn sm ghost" href="#/who">👥 Trainee list</a><button class="btn sm" style="--c:#5CB1D6" data-act="trRefresh" ${TR.loading ? 'disabled' : ''}>${TR.loading ? '⏳ Loading…' : '↻ Refresh'}</button>
       <button class="btn sm ghost" data-act="trLock">🔒 Lock trainer mode</button></div></div>
       ${TR.err ? `<p class="err tr-err">${esc(TR.err)}</p>` : ''}`;
     if (!TR.data) { app.innerHTML = `<div class="trainer-page">${head}<div class="placeholder"><div class="trophy">⏳</div></div></div>`; return; }
@@ -1448,7 +1559,7 @@
         <span class="chip ${sub ? 'ok' : ''}">${sub ? '✅ ' : '✍️ '}${esc(String(a.Status || ''))}</span><span class="muted small">${esc(String(a.Answered || ''))} answered · updated ${ago(a['Last update'])}</span></summary>
         <pre class="tr-pre" dir="auto">${esc(String(a['Questions & answers'] || ''))}</pre></details>`;
     }).join('');
-    return `<p><a href="#/trainer" class="btn sm ghost">← All trainees</a></p>
+    return `<div class="row between"><a href="#/trainer" class="btn sm ghost">← All trainees</a><button class="btn sm danger" data-act="trDel" data-id="${esc(String(r['Trainee ID']))}" data-name="${esc(String(r.Name || '?'))}">🗑 Remove trainee</button></div>
       <div class="p-head"><span class="who-av big">${esc(String(r.Avatar || '🙂'))}</span>
         <div><h1>${esc(String(r.Name || '?'))}</h1><p class="lead">${esc(String(r.Level || ''))} · ⭐ ${esc(String(r.XP || 0))} XP · Last active ${ago(r['Last update'])}${r['Last update'] ? ` (${esc(new Date(r['Last update']).toLocaleString())})` : ''}</p></div></div>
       <div class="stats five">
@@ -1517,7 +1628,7 @@
     p.last = d.profile.last || Date.now();
     if (d.profile.avatar) p.avatar = d.profile.avatar;
     store.set(progKey(p.id), Object.assign(emptyProgress(), d.progress));
-    selectProfile(p.id); toast(`✔ Imported progress for ${p.name}`, 2400);
+    selectProfile(p.id); saveP(); syncNow(); toast(`✔ Imported progress for ${p.name}`, 2400);
     location.hash = '#/progress'; rerender();
   }
 
@@ -1710,7 +1821,11 @@
         break;
       }
       // trainees
-      case 'whoPick': selectProfile(el.dataset.id); location.hash = '#/'; rerender(); break;
+      case 'whoPick': {
+        const id = el.dataset.id; const r = ROSTER.list && ROSTER.list.find((x) => x.id === id);
+        if (!profiles.list.some((x) => x.id === id)) { if (!r) break; profiles.list.push({ id, name: r.name, avatar: r.avatar || undefined, created: Date.now(), last: Date.now() }); }
+        selectProfile(id); location.hash = '#/'; rerender(); pullOrPush(id); break;
+      }
       case 'wtSubmit': {
         const c = course.chapters.find((x) => x.id === k); const cnt = wtCount(c);
         if (cnt.done < cnt.total && !confirm(`You answered ${cnt.done} of ${cnt.total}. Submit anyway?`)) break;
@@ -1730,10 +1845,11 @@
       case 'whoAvatar': openAvatarPicker(el.dataset.id); break;
       case 'whoRename': {
         const p = profiles.list.find((x) => x.id === el.dataset.id);
-        const name = prompt('New name:', p.name); if (name && name.trim()) { p.name = name.trim(); saveProfiles(); renderTopbar(); rerender(); }
+        const name = prompt('New name:', p.name); if (name && name.trim()) { p.name = name.trim(); saveProfiles(); pushProfile(p); renderTopbar(); rerender(); }
         break;
       }
       case 'whoDel': {
+        if (SYNC.url) { removeTrainee(el.dataset.id, el.dataset.name).then((ok) => { if (ok) rerender(); }); break; }
         const p = profiles.list.find((x) => x.id === el.dataset.id);
         if (!confirm(`Delete trainee “${p.name}” and ALL their progress on this computer? This cannot be undone.`)) break;
         profiles.list = profiles.list.filter((x) => x !== p); store.del(progKey(p.id));
@@ -1745,6 +1861,7 @@
       case 'trLock': trainerLogout(); location.hash = '#/'; break;
       case 'trSort': if (TR.sort === k) TR.dir = -TR.dir; else { TR.sort = k; TR.dir = k === 'name' ? 1 : -1; } rerender(); break;
       case 'trOpen': location.hash = '#/trainer/' + el.dataset.id; break;
+      case 'trDel': removeTrainee(el.dataset.id, el.dataset.name).then((ok) => { if (ok) location.hash = '#/trainer'; }); break;
       case 'progImport': $('#progFile').click(); break;
       default: if (editMode) editAction(act, el);
     }
@@ -1885,7 +2002,7 @@
       <div class="row end">${p.avatar ? '<button class="btn ghost" data-av="">↺ Back to automatic</button>' : ''}<button class="btn ghost" data-close>Cancel</button></div>`);
     m.querySelectorAll('[data-av]').forEach((b) => b.addEventListener('click', () => {
       if (b.dataset.av) p.avatar = b.dataset.av; else delete p.avatar;
-      saveProfiles(); closeModal(); renderTopbar(); rerender(); toast(`${avatar(p)} Looking good, ${p.name}!`);
+      saveProfiles(); pushProfile(p); closeModal(); renderTopbar(); rerender(); toast(`${avatar(p)} Looking good, ${p.name}!`);
     }));
   }
   function openJson(title, obj, apply) {
@@ -1998,5 +2115,7 @@
   });
 
   try { const open = JSON.parse(sessionStorage.getItem(TESTS_OPEN) || 'null'); if (open && open.map) { applyUnlocked(open.map); vaultPw = open.pw || null; } } catch (e) { /* storage unavailable */ }
+  if (SYNC.url) { const f = $('#footSave'); if (f) f.textContent = "Progress is saved to the team's progress sheet"; }
   renumber(); renderTopbar(); updateEditBar(); route();
+  if (me()) pullOrPush(me().id);
 })();

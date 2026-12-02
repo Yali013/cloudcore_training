@@ -24,13 +24,17 @@ Every chapter has a **📋 All terms** page listing the whole chapter on one scr
 
 - On first visit, each trainee picks or creates their **name** (no password). Each name has its own XP, cards, quizzes, mini-games, labs and test scores.
 - **📈 My progress** shows a per-chapter report.
-- Progress is stored in the browser (localStorage). To move it to another computer, or to send it to a trainer, use **Export my progress**. The trainer can **Import** the file to see the trainee on the "Who's learning?" page.
+- **With the progress sheet connected (below), the sheet is the single source of truth.** Every change is saved there within a few seconds, and progress is loaded from there, so a trainee can continue on any computer just by picking their name. The browser only keeps a cache. If the sheet can't be reached, progress is kept on that computer and saved as soon as it's back online.
+- Without a sheet, progress is stored only in the browser (localStorage). Use **Export my progress** and **Import** to move it.
 
 ### Trainer progress sheet (Google Sheets)
 
-When `js/sync-config.js` has a URL, the site sends each trainee's progress to a Google Sheet automatically. It sends about 8 seconds after any change, and right away when a test is submitted or the tab is closed. The sheet gets:
+When `js/sync-config.js` has a URL, the Google Sheet holds every trainee's progress. The site saves about 4 seconds after any change, and right away when a test is submitted or the tab is closed. The sheet gets:
 - **Trainees**: one row per trainee: name, last update, overall %, XP/level, terms, quizzes, mini-games, labs, tests submitted, % per chapter, and the full progress JSON.
 - **Test answers**: one row per trainee per chapter test, with each question and the trainee's answer.
+- **Progress data** (hidden tab): each trainee's full saved progress, split over as many cells as needed. Don't edit it by hand.
+
+The **Trainees** tab is the trainee list. To remove a trainee, use 🗑 in trainer mode (it deletes their rows in all three tabs), or delete their row in Trainees.
 
 One-time setup:
 1. Create a new Google Sheet (e.g. "CloudCore Academy – Progress").
@@ -43,6 +47,7 @@ One-time setup:
 Trainers and trainees use the same site. Trainers unlock extra features with a **trainer password**:
 - the **🧑‍🏫 Trainer** button (top bar) opens a **dashboard of every trainee**, read live from the sheet: last active, overall %, XP, terms, quizzes, games, labs and tests. You can sort and filter it. Click a trainee to see their per-chapter progress and their **written test answers**. Any columns you add to the Trainees tab (e.g. "Grade") show up there too.
 - **✏️ Edit** mode appears only in trainer mode.
+- **🗑 Remove trainee** on a trainee's dashboard page, or 🗑 on their card on the "Who's learning?" page, removes them for everyone: their progress and test answers are deleted from the sheet and from the site.
 
 The password is checked by the Apps Script, so it's never in the site's code. To set it, open Apps Script, go to **⚙️ Project Settings → Script properties → Add script property**, and add `TRAINER_PASSWORD` = your password. To change it later, edit that property. No redeploy is needed. Trainer mode lasts for the browser tab session. **🔒 Lock trainer mode** ends it. After 20 wrong passwords in 10 minutes, logins pause for 10 minutes.
 
