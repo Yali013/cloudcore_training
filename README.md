@@ -42,6 +42,16 @@ One-time setup:
 3. **Deploy → New deployment →** gear icon **→ Web app**. Set *Execute as*: **Me**, and *Who has access*: **Anyone**. Click **Deploy** and approve the permissions.
 4. Copy the **Web app URL** (it ends with `/exec`), put it in `url` in `js/sync-config.js`, then commit and push.
 
+### Automatic script deploys
+
+The workflow `.github/workflows/deploy-apps-script.yml` pushes `sync/Code.gs` to the Apps Script project and updates the live web app (same URL) on every push to `main` that changes `sync/`. It skips until it's set up:
+1. Turn on the **Google Apps Script API** at https://script.google.com/home/usersettings.
+2. On your computer, run `npx @google/clasp@2.4.2 login` and approve in the browser. This creates `.clasprc.json` in your home folder.
+3. Save it as a repo secret. In PowerShell: `Get-Content $HOME\.clasprc.json -Raw | gh secret set CLASPRC_JSON`
+4. Save the script's ID (**Apps Script → ⚙️ Project Settings → IDs**) as a repo variable: `gh variable set APPS_SCRIPT_ID --body "<script id>"`
+
+The secret is a Google sign-in token for the account that owns the script. GitHub keeps it hidden from the logs and from pull requests opened by forks. To revoke it, remove "clasp" at https://myaccount.google.com/permissions.
+
 ### 🧑‍🏫 Trainer mode
 
 Trainers and trainees use the same site. Trainers unlock extra features with a **trainer password**:
@@ -53,7 +63,7 @@ The password is checked by the Apps Script, so it's never in the site's code. To
 
 The sheet itself stays private to whoever you share it with.
 
-The URL and key are visible in the site's code, so anyone technical could send fake rows. That's fine for training progress, but don't put sensitive data in the sheet. If you ever change `SHARED_KEY` in `Code.gs`, change `key` in `js/sync-config.js` to match. After editing `Code.gs`, redeploy with **Deploy → Manage deployments → Edit → New version**.
+The URL and key are visible in the site's code, so anyone technical could send fake rows. That's fine for training progress, but don't put sensitive data in the sheet. If you ever change `SHARED_KEY` in `Code.gs`, change `key` in `js/sync-config.js` to match. After editing `Code.gs`, redeploy with **Deploy → Manage deployments → Edit → New version**, or let the workflow do it (see *Automatic script deploys*).
 
 ## Run it locally
 

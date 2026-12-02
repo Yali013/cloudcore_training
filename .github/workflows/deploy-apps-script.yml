@@ -1,0 +1,79 @@
+# Pushes sync/Code.gs to the progress sheet's Apps Script project and updates the live web app
+# (same deployment, so the URL in js/sync-config.js never changes).
+#
+# One-time setup (see README → "Automatic script deploys"):
+#   • secret   CLASPRC_JSON   = contents of ~/.clasprc.json after `npx @google/clasp@2.4.2 login`
+#   • variable APPS_SCRIPT_ID = the script's ID (Apps Script → ⚙️ Project Settings → IDs)
+# Until both are set this workflow just skips.
+name: Deploy Apps Script
+
+on:
+  push:
+    branches: [main]
+    paths: ['sync/**', 'js/sync-config.js', '.github/workflows/deploy-apps-script.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apps-script
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+      SCRIPT_ID: ${{ vars.APPS_SCRIPT_ID }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check setup
+        id: setup
+        run: |
+          if [ -z "$CLASPRC_JSON" ] || [ -z "$SCRIPT_ID" ]; then
+            echo "::notice::Apps Script deploy not set up yet (needs secret CLASPRC_JSON and variable APPS_SCRIPT_ID). Skipping."
+            echo "ready=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # the deployment to update is the one the site already talks to
+          DEPLOYMENT_ID=$(grep -oE 'script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec' js/sync-config.js | sed -E 's#.*/s/([^/]+)/exec#\1#')
+          if [ -z "$DEPLOYMENT_ID" ]; then echo "::error::No web app URL found in js/sync-config.js"; exit 1; fi
+          echo "DEPLOYMENT_ID=$DEPLOYMENT_ID" >> "$GITHUB_ENV"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v5
+        if: steps.setup.outputs.ready == 'true'
+        with:
+          node-version: 22
+
+      - name: Push and deploy
+        if: steps.setup.outputs.ready == 'true'
+        run: |
+          printf '%s' "$CLASPRC_JSON" > ~/.clasprc.json
+          mkdir gas && cd gas
+          printf '{"scriptId":"%s","rootDir":"."}' "$SCRIPT_ID" > .clasp.json
+          CLASP="npx --yes @google/clasp@2.4.2"
+          # keep the project's own manifest (time zone, web app settings), replace only the code
+          $CLASP pull
+          find . -maxdepth 1 \( -name '*.js' -o -name '*.gs' \) -delete
+          cp ../sync/Code.gs Code.gs
+          ls -la
+          $CLASP push --force
+          $CLASP deploy --deploymentId "$DEPLOYMENT_ID" --description "CI ${GITHUB_SHA::7}"
+          $CLASP deployments
+
+      - name: Check the live script answers
+        if: steps.setup.outputs.ready == 'true'
+        run: |
+          URL=$(grep -oE 'https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec' js/sync-config.js)
+          for i in 1 2 3 4 5 6; do
+            OUT=$(curl -sL "$URL" || true); echo "$OUT"
+            echo "$OUT" | grep -q '"ok":true' && exit 0
+            sleep 10
+          done
+          echo "::error::The web app did not answer after deploying"; exit 1
+
+      - name: Clean up credentials
+        if: always()
+        run: rm -f ~/.clasprc.json
