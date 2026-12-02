@@ -15,6 +15,7 @@
   --radius: 18px;
   --shadow: 0 6px 0 rgba(35, 38, 74, .08), 0 10px 30px rgba(35, 38, 74, .08);
   --head: "Fredoka", "Rubik", system-ui, sans-serif;
+  --body: "Rubik", system-ui, -apple-system, "Segoe UI", sans-serif;
   --card: #FFFFFF; --card-a: #FFFFFF88; --soft: #FBFCFF; --soft2: #F1F5FD; --hero-end: #F4F0FF; --code-bg: #EEF2FA; --chip-bg: #EEF3FC; --cn-tile: #EFEFE6;
   --shl: #D3DDF0; --line2: #C9D5EA; --line3: #B9C7E2; --divider: #EDF1F8; --track: #E5ECF8; --kb: #D3D6DA; --nav-on: #E1ECFF;
   --ok-bg: #EAFBEA; --ok-line: #A8E2A8; --ok-ink: #2F8A2F; --bad-bg: #FFECEE; --bad-line: #FFB3BB; --bad-ink: #C02639;
@@ -44,7 +45,7 @@
 [hidden] { display: none !important; }
 html { scroll-behavior: smooth; }
 body {
-  margin: 0; color: var(--ink); font-family: "Rubik", system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 16px; line-height: 1.5;
+  margin: 0; color: var(--ink); font-family: var(--body); font-size: 1rem; line-height: 1.5;
   background-color: var(--bg);
   background-image: radial-gradient(var(--dot) 1.6px, transparent 1.6px);
   background-size: 24px 24px;
@@ -699,3 +700,25 @@ body.editing .stage { border-color: var(--warn-line); }
 @media (max-width: 860px) { .tr-cols { grid-template-columns: 1fr; } }
 .spin-slow { display: inline-block; animation: bob 1.4s ease-in-out infinite; }
 @keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-10px); } }
+
+/* ---------- font & text size (Aa button) ---------- */
+/* Rubik stays in every stack as the fallback for Hebrew text */
+:root[data-font="readable"] { --head: "Atkinson Hyperlegible", "Rubik", system-ui, sans-serif; --body: "Atkinson Hyperlegible", "Rubik", system-ui, sans-serif; }
+:root[data-font="lexend"] { --head: "Lexend", "Rubik", system-ui, sans-serif; --body: "Lexend", "Rubik", system-ui, sans-serif; }
+:root[data-font="system"] { --head: system-ui, -apple-system, "Segoe UI", "Rubik", sans-serif; --body: system-ui, -apple-system, "Segoe UI", "Rubik", sans-serif; }
+:root[data-font="serif"] { --head: "Merriweather", "Rubik", Georgia, serif; --body: "Merriweather", "Rubik", Georgia, serif; }
+:root[data-font="mono"] { --head: "JetBrains Mono", "Rubik", ui-monospace, monospace; --body: "JetBrains Mono", "Rubik", ui-monospace, monospace; }
+:root[data-size="sm"] { font-size: 14px; }
+:root[data-size="lg"] { font-size: 18px; }
+:root[data-size="xl"] { font-size: 20px; }
+#fontBtn .aa { font-family: Georgia, serif; font-weight: 700; }
+.font-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; margin: 12px 0 18px; overflow-y: auto; padding: 4px; }
+.font-choice { text-align: left; border: 3px solid var(--line); background: var(--card); color: var(--ink); border-radius: 16px; padding: 12px 14px; cursor: pointer; box-shadow: 0 3px 0 var(--shl); transition: transform .1s; }
+.font-choice:hover { transform: translateY(-2px); border-color: var(--blue); }
+.font-choice.on { border-color: var(--green); background: var(--ok-bg); }
+.font-choice b { display: block; font-size: 1.15rem; margin-bottom: 2px; }
+.font-choice small { color: var(--muted); }
+.font-choice .sample { display: block; margin-top: 6px; font-size: .95rem; }
+.size-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 16px; }
+.size-choice { min-width: 64px; border: 3px solid var(--line); background: var(--card); color: var(--ink); border-radius: 14px; padding: 8px 12px; cursor: pointer; font-family: var(--head); font-weight: 600; }
+.size-choice.on { border-color: var(--green); background: var(--ok-bg); }

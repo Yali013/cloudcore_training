@@ -4,7 +4,20 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <script>try { var t = localStorage.getItem('cca_theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}</script>
+  <script>
+    // fonts other than the default load only when chosen (Google Fonts)
+    window.ccaFontFamilies = { readable: 'Atkinson+Hyperlegible:wght@400;700', lexend: 'Lexend:wght@400;500;600;700', serif: 'Merriweather:wght@400;700', mono: 'JetBrains+Mono:wght@400;600;700' };
+    window.ccaLoadFont = function (f) {
+      var q = window.ccaFontFamilies[f]; if (!q || document.getElementById('font-' + f)) return;
+      var l = document.createElement('link'); l.rel = 'stylesheet'; l.id = 'font-' + f; l.href = 'https://fonts.googleapis.com/css2?family=' + q + '&display=swap'; document.head.appendChild(l);
+    };
+    try {
+      var d = document.documentElement, t = localStorage.getItem('cca_theme'), f = localStorage.getItem('cca_font'), z = localStorage.getItem('cca_fsize');
+      if (t) d.dataset.theme = t;
+      if (f) { d.dataset.font = f; window.ccaLoadFont(f); }
+      if (z) d.dataset.size = z;
+    } catch (e) {}
+  </script>
   <title>CloudCore Academy</title>
   <meta name="description" content="Interactive onboarding for new CloudCore trainees: networking, Linux, Windows, storage, NetApp, SAN, hardware, virtualization and backups.">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>☁️</text></svg>">
@@ -20,6 +33,7 @@
     <div class="tb-right">
       <button class="tb-btn who-btn" id="whoBtn" type="button" title="Switch trainee"></button>
       <span class="xp-pill" id="xpPill"></span>
+      <button class="tb-btn" id="fontBtn" type="button" title="Font and text size" aria-label="Font and text size"><span class="aa">Aa</span></button>
       <button class="tb-btn" id="themeBtn" type="button"></button>
       <button class="tb-btn" id="soundBtn" type="button" aria-label="Toggle sound"></button>
       <button class="tb-btn" id="trainerBtn" type="button" hidden></button>

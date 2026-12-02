@@ -20,6 +20,8 @@ Basic Storage has three interactive labs with 14 missions: disk anatomy, a RAID 
 
 Every chapter has a **📋 All terms** page listing the whole chapter on one screen, with a 🔎 research shortcut per term (printable). The orientation stresses that the cards are only the headline: trainees must research each term to understand what happens behind the scenes.
 
+**Aa Font & text size** (top bar): six fonts, including an extra-legible one and Lexend for easier reading, plus four text sizes. The choice is saved per browser, like 🌙 dark mode.
+
 ## Trainee tracking
 
 - On first visit, each trainee picks or creates their **name** (no password). Each name has its own XP, cards, quizzes, mini-games, labs and test scores.

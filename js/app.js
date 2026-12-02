@@ -2102,6 +2102,45 @@
   });
   systemDark.addEventListener('change', renderThemeBtn);
   renderThemeBtn();
+
+  // ---------- font & text size (saved per browser, like the theme) ----------
+  const FONTS = [
+    { id: '', name: 'CloudCore', note: 'The default: round and friendly', head: '"Fredoka", "Rubik", sans-serif', body: '"Rubik", sans-serif' },
+    { id: 'readable', name: 'Hyperlegible', note: 'Made for low vision: very clear letters', stack: '"Atkinson Hyperlegible", "Rubik", sans-serif' },
+    { id: 'lexend', name: 'Lexend', note: 'Wide and calm: easier for many readers, incl. dyslexia', stack: '"Lexend", "Rubik", sans-serif' },
+    { id: 'system', name: 'System', note: "Your computer's own font", stack: 'system-ui, -apple-system, "Segoe UI", "Rubik", sans-serif' },
+    { id: 'serif', name: 'Serif', note: 'Book-style letters', stack: '"Merriweather", "Rubik", Georgia, serif' },
+    { id: 'mono', name: 'Terminal', note: 'Monospace, like a shell', stack: '"JetBrains Mono", "Rubik", ui-monospace, monospace' },
+  ];
+  const SIZES = [{ id: 'sm', name: 'Small' }, { id: '', name: 'Normal' }, { id: 'lg', name: 'Large' }, { id: 'xl', name: 'Extra large' }];
+  const pref = (k, v) => { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) { /* storage unavailable */ } };
+  function setFont(id) {
+    const d = document.documentElement;
+    if (id) { d.dataset.font = id; window.ccaLoadFont(id); } else delete d.dataset.font;
+    pref('cca_font', id);
+  }
+  function setSize(id) {
+    const d = document.documentElement;
+    if (id) d.dataset.size = id; else delete d.dataset.size;
+    pref('cca_fsize', id);
+  }
+  function openFontPicker() {
+    Object.keys(window.ccaFontFamilies).forEach(window.ccaLoadFont); // so the previews show the real fonts
+    const draw = () => {
+      const f = document.documentElement.dataset.font || ''; const z = document.documentElement.dataset.size || '';
+      const m = openModal(`<h2>Aa Font & text size</h2><p class="hint">Saved in this browser. Pick whatever is easiest for you to read.</p>
+        <div class="font-grid">${FONTS.map((o) => `<button type="button" class="font-choice ${o.id === f ? 'on' : ''}" data-font="${o.id}">
+          <b style="font-family:${esc(o.head || o.stack)}">${esc(o.name)}</b><small>${esc(o.note)}</small>
+          <span class="sample" style="font-family:${esc(o.body || o.stack)}">A LUN is a slice of storage. 0O 1lI</span></button>`).join('')}</div>
+        <h3>Text size</h3><div class="size-row">${SIZES.map((o) => `<button type="button" class="size-choice ${o.id === z ? 'on' : ''}" data-size="${o.id}">${esc(o.name)}</button>`).join('')}</div>
+        <div class="row end"><button class="btn ghost" data-reset-font>↺ Back to default</button><button class="btn" data-close>Done</button></div>`);
+      m.querySelectorAll('[data-font]').forEach((b) => b.addEventListener('click', () => { setFont(b.dataset.font); draw(); requestAnimationFrame(drawPath); }));
+      m.querySelectorAll('[data-size]').forEach((b) => b.addEventListener('click', () => { setSize(b.dataset.size); draw(); requestAnimationFrame(drawPath); }));
+      m.querySelector('[data-reset-font]').addEventListener('click', () => { setFont(''); setSize(''); draw(); requestAnimationFrame(drawPath); });
+    };
+    draw();
+  }
+  $('#fontBtn').addEventListener('click', openFontPicker);
   $('#progFile').addEventListener('change', (e) => {
     const f = e.target.files[0]; if (!f) return;
     f.text().then(importProgress).catch((err) => alert('Import failed: ' + err.message));
