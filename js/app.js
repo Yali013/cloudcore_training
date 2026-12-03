@@ -450,6 +450,7 @@
     if (LOADING && me() && LOADING === me().id && parts[0] !== 'who') {
       cur = null; app.innerHTML = `<div class="placeholder"><div class="trophy spin-slow">☁️</div><h2>Loading ${esc(me().name)}'s progress…</h2><p class="muted">Fetching it from the progress sheet.</p></div>`; return;
     }
+    if (parts[0] === 'hangman') return renderHangman(); // open to everyone, no trainee needed
     if (!me() || parts[0] === 'who') return renderWho();
     if (parts[0] === 'c') {
       const ch = course.chapters.find((c) => c.id === parts[1]);
@@ -1469,6 +1470,7 @@
       ${waiting ? '<p class="muted">⏳ Loading the trainee list…</p>' : cards ? `<h2>${SYNC.url ? 'Trainees' : 'Trainees on this computer'}</h2><div class="who-grid">${cards}</div>` : ''}
       ${isTrainer() && SYNC.url ? '<p class="hint small">🧑‍🏫 Trainer mode: use 🗑 on a card to remove a trainee.</p>' : ''}
       <p class="hint small">${SYNC.url ? 'Have a progress file from before? ' : 'Using another computer? Export your progress from <b>📈 My progress</b> and import it there. '}<button type="button" class="linkbtn" data-act="progImport">Import a progress file</button></p>
+      <p class="hint small">Just here to play? <a href="#/hangman">🪢 Protocol Hangman</a> is open to everyone, no trainee needed.</p>
     </div>`;
     $('#whoForm').addEventListener('submit', (e) => {
       e.preventDefault(); const name = $('#whoName').value.trim(); if (!name) return;
@@ -1485,6 +1487,24 @@
   let HM = null; // the current run: { round, wins, used, wi, guessed, misses, hint, state: play|won|lost, newBest }
   const BOARD = { list: null, loading: false, err: '', at: 0 };
   const hmStats = (prog) => Object.assign({ best: 0, runs: 0, at: 0 }, (prog || P).hm || {});
+  // Anyone can play: a selected trainee plays as themselves, everyone else picks a player name (saved in this browser).
+  const KEY_GUEST = 'cca_hm_guest';
+  const hmGuest = () => store.get(KEY_GUEST);
+  function hmPlayer() {
+    const p = me(); if (p) return { id: p.id, name: p.name, avatar: avatar(p), trainee: true };
+    const g = hmGuest(); return g && g.name ? { id: g.id, name: g.name, avatar: avatar(g), trainee: false } : null;
+  }
+  const hmMine = () => (me() ? hmStats() : Object.assign({ best: 0, runs: 0, at: 0 }, hmGuest() || {}));
+  function hmSetGuest(name) {
+    const g = hmGuest() || { id: 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), created: Date.now() };
+    g.name = name; store.set(KEY_GUEST, g); return g;
+  }
+  // Send this player's best to the leaderboard (the sheet keeps the higher score).
+  function hmSubmit() {
+    const pl = hmPlayer(); const m = hmMine();
+    if (!SYNC.url || !pl || !m.best) return Promise.resolve();
+    return api({ action: 'hm_score', player: { id: pl.id, name: pl.name, avatar: pl.avatar }, best: m.best, runs: m.runs, at: m.at }).catch(() => {});
+  }
   function hmPick(round) {
     const want = hmTierFor(round);
     let pool = HM_WORDS.map((_, i) => i).filter((i) => !HM.used.includes(i));
@@ -1498,7 +1518,7 @@
     HM.round++; HM.wi = hmPick(HM.round); HM.used.push(HM.wi);
     HM.guessed = []; HM.misses = 0; HM.hint = false; HM.state = 'play';
   }
-  function hmStart() { HM = { round: 0, wins: 0, used: [], newBest: false }; hmNewRound(); rerender(); }
+  function hmStart() { if (!hmPlayer()) return; HM = { round: 0, wins: 0, used: [], newBest: false }; hmNewRound(); rerender(); }
   const hmWord = () => HM_WORDS[HM.wi].w.toUpperCase();
   const hmLetters = (w) => [...new Set(w.replace(/[^A-Z]/g, '').split(''))];
   function hmGuess(c) {
@@ -1512,21 +1532,23 @@
   }
   function hmUseHint() { if (HM && HM.state === 'play' && !HM.hint) { HM.hint = true; HM.misses++; if (HM.misses >= HM_MAX) hmLose(); rerender(); } }
   function hmRecord(final) {
-    P.hm = hmStats();
-    if (final) P.hm.runs++;
-    if (HM.wins > P.hm.best) { P.hm.best = HM.wins; P.hm.at = Date.now(); HM.newBest = true; }
-    saveP();
+    const h = hmMine(); let better = false;
+    if (final) h.runs++;
+    if (HM.wins > h.best) { h.best = HM.wins; h.at = Date.now(); HM.newBest = true; better = true; }
+    if (me()) { P.hm = { best: h.best, runs: h.runs, at: h.at }; saveP(); } // trainees: kept with their progress
+    else { const g = hmGuest(); Object.assign(g, { best: h.best, runs: h.runs, at: h.at }); store.set(KEY_GUEST, g); }
+    if (better && !final) hmSubmit();
   }
   function hmWin() {
     HM.state = 'won'; HM.wins++;
-    const wasBest = hmStats().best; hmRecord(false);
+    const wasBest = hmMine().best; hmRecord(false);
     confetti(HM.wins > wasBest && wasBest > 0 ? 120 : 40);
   }
   function hmLose() {
     HM.state = 'lost'; hmRecord(true);
     // save right away, then refresh the leaderboard
     BOARD.at = 0;
-    Promise.resolve(syncNow()).then(() => loadBoard(true));
+    hmSubmit().then(() => loadBoard(true));
   }
   function hmNext() { if (HM && HM.state === 'won') { hmNewRound(); rerender(); } else if (!HM || HM.state === 'lost') hmStart(); }
   function loadBoard(force) {
@@ -1539,11 +1561,14 @@
   function boardEntries() {
     let list;
     if (SYNC.url) list = (BOARD.list || []).slice();
-    else list = profiles.list.map((p) => { const h = hmStats(loadProgress(p.id)); return { id: p.id, name: p.name, avatar: avatar(p), best: h.best, at: h.at }; });
-    const p = me(); const mine = hmStats();
+    else {
+      list = profiles.list.map((p) => { const h = hmStats(loadProgress(p.id)); return { id: p.id, name: p.name, avatar: avatar(p), best: h.best, at: h.at }; });
+      const g = hmGuest(); if (g && g.name && g.best) list.push({ id: g.id, name: g.name, avatar: avatar(g), best: g.best, at: g.at });
+    }
+    const p = hmPlayer(); const mine = hmMine();
     if (p && mine.best > 0) { // my own score is always current, even before the sheet catches up
       const r = list.find((x) => x.id === p.id);
-      if (!r) list.push({ id: p.id, name: p.name, avatar: avatar(p), best: mine.best, at: mine.at });
+      if (!r) list.push({ id: p.id, name: p.name, avatar: p.avatar, best: mine.best, at: mine.at });
       else if (mine.best > r.best) Object.assign(r, { best: mine.best, at: mine.at });
     }
     return list.filter((r) => r.best > 0).sort((a, b) => b.best - a.best || new Date(a.at || 0) - new Date(b.at || 0));
@@ -1559,10 +1584,19 @@
   }
   function renderHangman() {
     cur = null; loadBoard();
-    const mine = hmStats(); const p = me();
+    const mine = hmMine(); const p = hmPlayer();
+    const who = !p ? '' : p.trainee
+      ? `<p class="muted small">Playing as ${esc(p.avatar)} <b>${esc(p.name)}</b> · <a href="#/who">not you?</a></p>`
+      : `<p class="muted small">Playing as ${esc(p.avatar)} <b>${esc(p.name)}</b> · <button type="button" class="linkbtn" data-act="hmRename">change name</button></p>`;
     let game;
-    if (!HM) {
+    if (!HM && !p) {
       game = `<div class="hm-start"><div class="big-emoji">🪢</div><h2>Survive as many rounds as you can</h2>
+        <p>Anyone can play: trainees, trainers, the whole team. Pick a name for the leaderboard.</p>
+        <form class="hm-name" id="hmNameForm" autocomplete="off"><input id="hmName" class="search" maxlength="30" placeholder="Your name or nickname" dir="auto" required>
+          <button class="btn big" style="--c:#59C059" type="submit">▶ Play</button></form>
+        <p class="muted small">Are you a trainee? <a href="#/who">Pick your trainee name</a> instead, so your score is kept with your progress.</p></div>`;
+    } else if (!HM) {
+      game = `<div class="hm-start"><div class="big-emoji">🪢</div><h2>Survive as many rounds as you can</h2>${who}
         <p>Each round is one protocol. Read the clue and guess its letters. You can miss <b>${HM_MAX}</b> times per round. Lose a round and your run is over.</p>
         <p class="muted">Rounds 1–5 are easy, 6–12 medium, then it gets hard. 💡 Hints cost one miss.</p>
         <p>${mine.best ? `Your best: <b>${mine.best}</b> round${mine.best === 1 ? '' : 's'} · ${mine.runs} run${mine.runs === 1 ? '' : 's'} played` : 'No runs yet. Set the first score!'}</p>
@@ -1585,7 +1619,7 @@
             <button class="btn big" style="--c:#59C059" data-act="hmNext">Next round →</button></div>`
         : HM.state === 'lost'
           ? `<div class="hm-result bad"><b>💀 It was ${esc(W.w)}</b> = ${esc(W.name)}<p>Run over: you survived <b>${HM.wins}</b> round${HM.wins === 1 ? '' : 's'}.${HM.newBest ? ' 🏆 New personal best!' : ` Your best is ${mine.best}.`}</p>
-              <button class="btn big" style="--c:#4C97FF" data-act="hmStart">↻ Play again</button></div>` : '';
+              <button class="btn big" style="--c:#4C97FF" data-act="hmStart">↻ Play again</button>${who}</div>` : '';
       game = `<div class="hm-top"><span class="pill" style="--c:#4C97FF">Round ${HM.round}</span><span class="pill" style="--c:${tierColor}">${tierName}</span>
           <span class="pill" style="--c:#9966FF">🔥 ${HM.wins} survived</span><span class="hm-lives" title="${HM_MAX - HM.misses} misses left">${lives}</span></div>
         <div class="hm-main">${hmFigure(HM.misses)}
@@ -1597,8 +1631,9 @@
     const rows = boardEntries();
     const myRank = p ? rows.findIndex((r) => r.id === p.id) : -1;
     const medal = (i) => ['🥇', '🥈', '🥉'][i] || `${i + 1}.`;
-    const list = rows.slice(0, 10).map((r, i) => `<li class="${p && r.id === p.id ? 'me' : ''}"><span class="hm-rank">${medal(i)}</span><span class="tr-av">${esc(r.avatar || '🙂')}</span><span class="hm-name" dir="auto">${esc(r.name)}</span><b>${r.best}</b></li>`).join('');
-    const board = `<h2>🏆 Leaderboard</h2><p class="muted small">Most rounds survived in one run${SYNC.url ? ', across all trainees' : ' (trainees on this computer)'}.</p>
+    const del = (r) => (isTrainer() && SYNC.url ? `<button class="icon-btn danger" data-act="hmDel" data-id="${esc(r.id)}" data-name="${esc(r.name)}" title="Remove from the leaderboard">🗑</button>` : '');
+    const list = rows.slice(0, 10).map((r, i) => `<li class="${p && r.id === p.id ? 'me' : ''}"><span class="hm-rank">${medal(i)}</span><span class="tr-av">${esc(r.avatar || '🙂')}</span><span class="hm-name" dir="auto">${esc(r.name)}</span><b>${r.best}</b>${del(r)}</li>`).join('');
+    const board = `<h2>🏆 Leaderboard</h2><p class="muted small">Most rounds survived in one run${SYNC.url ? ', by everyone who plays' : ' (players on this computer)'}.</p>
       ${BOARD.err ? `<p class="err small">${esc(BOARD.err)}</p>` : ''}
       ${SYNC.url && !BOARD.list && BOARD.loading ? '<p class="muted">⏳ Loading…</p>' : list ? `<ol class="hm-board-list">${list}</ol>` : '<p class="muted">No scores yet. Be the first!</p>'}
       ${myRank >= 10 ? `<p class="small">You: <b>#${myRank + 1}</b> with ${rows[myRank].best}</p>` : ''}
@@ -2065,6 +2100,18 @@
       case 'hmKey': el.blur(); hmGuess(el.dataset.key); break;
       case 'hmHint': hmUseHint(); break;
       case 'hmBoard': loadBoard(true); break;
+      case 'hmRename': {
+        const g = hmGuest(); const name = prompt('Your name for the leaderboard:', g ? g.name : '');
+        if (name && name.trim()) { hmSetGuest(name.trim().slice(0, 30)); hmSubmit().then(() => loadBoard(true)); rerender(); }
+        break;
+      }
+      case 'hmDel': {
+        if (!confirm(`Remove “${el.dataset.name}” from the Hangman leaderboard?`)) break;
+        api({ action: 'hm_delete', password: trainerPw, id: el.dataset.id })
+          .then(() => { if (BOARD.list) BOARD.list = BOARD.list.filter((r) => r.id !== el.dataset.id); toast('🗑 Removed from the leaderboard'); rerender(); })
+          .catch((e) => toast('❌ ' + (TR_ERR[e.message] || `Couldn't remove it (${e.message}).`), 3500));
+        break;
+      }
       case 'tbOpenAll': case 'tbCloseAll': app.querySelectorAll('.tb-ch').forEach((d) => { d.open = act === 'tbOpenAll'; }); break;
       case 'trLock': trainerLogout(); location.hash = '#/'; break;
       case 'trSort': if (TR.sort === k) TR.dir = -TR.dir; else { TR.sort = k; TR.dir = k === 'name' ? 1 : -1; } rerender(); break;
@@ -2075,6 +2122,10 @@
     }
   });
   app.addEventListener('submit', (e) => {
+    if (e.target.id === 'hmNameForm') {
+      e.preventDefault(); const name = $('#hmName').value.trim().slice(0, 30); if (!name) return;
+      hmSetGuest(name); hmStart(); return;
+    }
     if (e.target.id === 'trainerForm') {
       e.preventDefault();
       const pw = $('#trainerPw').value; const err = $('#trErr'); const btn = e.target.querySelector('button');

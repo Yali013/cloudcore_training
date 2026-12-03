@@ -47,6 +47,8 @@ function doPost(e) {
     if (d.action === 'list') return trainerOnly(d) || json({ ok: true, trainees: summaries(ss), answers: rows(ss, ANSWERS), at: new Date() });
     if (d.action === 'roster') return json({ ok: true, trainees: roster(ss) });
     if (d.action === 'hm_board') return json({ ok: true, board: hangmanBoard(ss) });
+    if (d.action === 'hm_score') return locked(() => hangmanScore(ss, d));
+    if (d.action === 'hm_delete') return trainerOnly(d) || locked(() => removeRows(ss, [HANGMAN], String(d.id || '')));
     if (d.action === 'trainee') return trainerOnly(d) || json(load(ss, String(d.id || ''))); // full progress, for the trainer dashboard
     if (d.action === 'load') return json(load(ss, String(d.id || '')));
     if (d.action === 'delete') return trainerOnly(d) || locked(() => removeTrainee(ss, String(d.id || '')));
@@ -84,11 +86,7 @@ function save(ss, d) {
   });
 
   // Protocol Hangman leaderboard
-  if (s.hangman && Number(s.hangman.best) > 0) {
-    const h = sheet(ss, HANGMAN, H_HEAD);
-    upsert(h, [1], [p.id], [p.id, safe(p.name), safe(p.avatar), Math.min(Number(s.hangman.best) || 0, 999),
-      s.hangman.at ? new Date(s.hangman.at) : now, Number(s.hangman.runs) || 0]);
-  }
+  if (s.hangman) hangmanScore(ss, { player: p, best: s.hangman.best, runs: s.hangman.runs, at: s.hangman.at });
 
   // full progress, split over as many cells as needed ("~" prefix keeps every piece plain text)
   const parts = [];
@@ -139,6 +137,26 @@ function hangmanBoard(ss) {
     .slice(0, 50);
 }
 
+// Anyone can play Hangman (not only trainees). Keeps each player's highest score.
+function hangmanScore(ss, d) {
+  const pl = d.player || {};
+  const id = String(pl.id || '').slice(0, 40);
+  const name = String(pl.name || '').trim().slice(0, 40);
+  const best = Math.max(0, Math.min(Number(d.best) || 0, 999));
+  if (!id || !name) return { ok: false, error: 'no player' };
+  if (!best) return { ok: true };
+  const h = sheet(ss, HANGMAN, H_HEAD);
+  const r = findRow(h, id);
+  const runs = Number(d.runs) || 0;
+  if (r > 0 && (Number(h.getRange(r, 4).getValue()) || 0) >= best) {
+    h.getRange(r, 2, 1, 2).setValues([[safe(name), safe(pl.avatar)]]); // keep the record, update name and runs
+    h.getRange(r, 6).setValue(runs);
+    return { ok: true };
+  }
+  upsert(h, [1], [id], [id, safe(name), safe(pl.avatar), best, d.at ? new Date(d.at) : new Date(), runs]);
+  return { ok: true };
+}
+
 // ---------- one trainee's saved progress ----------
 function load(ss, id) {
   const t = rows(ss, TRAINEES).find((r) => String(r['Trainee ID']) === id);
@@ -179,9 +197,13 @@ function summaries(ss) {
 }
 
 function removeTrainee(ss, id) {
+  return removeRows(ss, [TRAINEES, ANSWERS, DATA, HANGMAN], id);
+}
+
+function removeRows(ss, names, id) {
   if (!id) return { ok: false, error: 'no id' };
   let n = 0;
-  [TRAINEES, ANSWERS, DATA, HANGMAN].forEach((name) => {
+  names.forEach((name) => {
     const sh = ss.getSheetByName(name);
     if (!sh || sh.getLastRow() < 2) return;
     const ids = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues();
