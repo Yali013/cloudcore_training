@@ -1520,7 +1520,6 @@
   const hmStats = (prog, mode = 'acr') => Object.assign({ best: 0, runs: 0, at: 0 }, (prog || P)[STAT_KEY[mode]] || {});
   // Anyone can play: a selected trainee plays as themselves, everyone else picks a player name (saved in this browser).
   const KEY_GUEST = 'cca_hm_guest';
-  const KEY_SEEN = 'cca_hm_seen'; // words already shown in this browser, per mode, so new runs start with new ones
   const hmGuest = () => store.get(KEY_GUEST);
   const guestStats = (g, mode) => Object.assign({ best: 0, runs: 0, at: 0 }, g ? (mode === 'full' ? g.full : { best: g.best, runs: g.runs, at: g.at }) || {} : {});
   function hmPlayer() {
@@ -1545,16 +1544,8 @@
     if (!pool.length) { HM.used = []; pool = all; } // played them all: reshuffle
     const exact = pool.filter((i) => HM_WORDS[i].tier === want);
     const near = pool.filter((i) => Math.abs(HM_WORDS[i].tier - want) === 1);
-    let from = exact.length ? exact : near.length ? near : pool;
-    // across runs: prefer words this browser hasn't shown yet; once a whole level has been seen, start that level over
-    const seen = store.get(KEY_SEEN) || {}; const mine = seen[HM.mode] || [];
-    const fresh = from.filter((i) => !mine.includes(HM_WORDS[i].w));
-    if (fresh.length) from = fresh;
-    else { const lvl = new Set(from.map((i) => HM_WORDS[i].w)); seen[HM.mode] = mine.filter((w) => !lvl.has(w)); }
-    const pick = from[Math.floor(Math.random() * from.length)];
-    seen[HM.mode] = (seen[HM.mode] || mine).filter((w) => w !== HM_WORDS[pick].w).concat(HM_WORDS[pick].w);
-    store.set(KEY_SEEN, seen);
-    return pick;
+    const from = exact.length ? exact : near.length ? near : pool;
+    return from[Math.floor(Math.random() * from.length)];
   }
   function hmNewRound() {
     HM.round++; HM.wi = hmPick(HM.round); HM.used.push(HM.wi);
@@ -1621,11 +1612,20 @@
     HM.quit = HM.state; hmLose(); rerender(); // remember whether the last word was solved
   }
   function hmNext() { if (HM && HM.state === 'won') { hmNewRound(); rerender(); } else if (!HM || HM.state === 'lost') hmStart(HM ? HM.mode : hmView); }
+  // A trainer removed this player's score from the leaderboard: reset the copy kept here too, so it doesn't come back.
+  function hmApplyCleared(mode, cleared) {
+    const pl = hmPlayer(); const at = pl && cleared && cleared[pl.id]; if (!at) return;
+    const h = hmMine(mode); if (!h.best || (h.at && h.at > new Date(at).getTime())) return; // nothing to reset, or a newer score
+    if (HM && HM.mode === mode && HM.state !== 'lost') return; // don't touch a run in progress
+    const rec = { best: 0, runs: 0, at: 0 };
+    if (me()) { P[STAT_KEY[mode]] = rec; saveP(); }
+    else { const g = hmGuest(); if (mode === 'full') g.full = rec; else Object.assign(g, rec); store.set(KEY_GUEST, g); }
+  }
   function loadBoard(mode, force) {
     const B = BOARDS[mode];
     if (!SYNC.url || B.loading || (!force && Date.now() - B.at < 20000)) return;
     B.loading = true; B.err = ''; B.at = Date.now();
-    api({ action: 'hm_board', mode }).then((d) => { B.list = (d.board || []).map((r) => ({ id: String(r.id), name: String(r.name || '?'), avatar: String(r.avatar || ''), best: Number(r.best) || 0, at: r.at })); })
+    api({ action: 'hm_board', mode }).then((d) => { B.list = (d.board || []).map((r) => ({ id: String(r.id), name: String(r.name || '?'), avatar: String(r.avatar || ''), best: Number(r.best) || 0, at: r.at })); hmApplyCleared(mode, d.cleared); })
       .catch(() => { B.err = "Couldn't load the leaderboard right now."; })
       .finally(() => { B.loading = false; if (app.querySelector('.hm-page')) rerender(); });
   }

@@ -51,9 +51,9 @@ function doPost(e) {
   try {
     if (d.action === 'list') return trainerOnly(d) || json({ ok: true, trainees: summaries(ss), answers: rows(ss, ANSWERS), at: new Date() });
     if (d.action === 'roster') return json({ ok: true, trainees: roster(ss) });
-    if (d.action === 'hm_board') return json({ ok: true, board: hangmanBoard(ss, d.mode) });
+    if (d.action === 'hm_board') return json({ ok: true, board: hangmanBoard(ss, d.mode), cleared: hmCleared(d.mode) });
     if (d.action === 'hm_score') return locked(() => hangmanScore(ss, d));
-    if (d.action === 'hm_delete') return trainerOnly(d) || locked(() => removeRows(ss, [hmSheetName(d.mode)], String(d.id || '')));
+    if (d.action === 'hm_delete') return trainerOnly(d) || locked(() => hangmanDelete(ss, d));
     if (d.action === 'grade') return trainerOnly(d) || locked(() => gradeTest(ss, d));
     if (d.action === 'grades') return json({ ok: true, grades: gradesOf(ss, String(d.id || '')) });
     if (d.action === 'trainee') return trainerOnly(d) || json(load(ss, String(d.id || ''))); // full progress, for the trainer dashboard
@@ -147,6 +147,21 @@ function hangmanBoard(ss, mode) {
 }
 
 // Anyone can play Hangman (not only trainees). Keeps each player's highest score.
+// A removed score must stay removed: remember when it was cleared, so the player's browser
+// (or their saved progress) can't put the old score back, and so it resets its own copy.
+const hmClearKey = (mode) => 'hmclear_' + (mode === 'full' ? 'full' : 'acr') + '_';
+function hmCleared(mode) {
+  const pre = hmClearKey(mode); const all = PropertiesService.getScriptProperties().getProperties(); const out = {};
+  Object.keys(all).forEach((k) => { if (k.indexOf(pre) === 0) out[k.slice(pre.length)] = all[k]; });
+  return out;
+}
+function hangmanDelete(ss, d) {
+  const id = String(d.id || '');
+  const res = removeRows(ss, [hmSheetName(d.mode)], id);
+  if (id) PropertiesService.getScriptProperties().setProperty(hmClearKey(d.mode) + id.slice(0, 40), new Date().toISOString());
+  return res;
+}
+
 function hangmanScore(ss, d) {
   const pl = d.player || {};
   const id = String(pl.id || '').slice(0, 40);
@@ -154,6 +169,8 @@ function hangmanScore(ss, d) {
   const best = Math.max(0, Math.min(Number(d.best) || 0, 999));
   if (!id || !name) return { ok: false, error: 'no player' };
   if (!best) return { ok: true };
+  const cleared = PropertiesService.getScriptProperties().getProperty(hmClearKey(d.mode) + id);
+  if (cleared && (!d.at || new Date(d.at) <= new Date(cleared))) return { ok: true, cleared: true }; // an old, removed score
   const h = sheet(ss, hmSheetName(d.mode), H_HEAD);
   const r = findRow(h, id);
   const runs = Number(d.runs) || 0;
