@@ -1502,12 +1502,13 @@
   }
 
   // ---------- PROTOCOL HANGMAN (survival mode + leaderboards) ----------
-  // Two modes: "acr" = guess the acronym from a clue; "full" = spell out the full name (the acronym is the clue).
+  // Two modes: "acr" = guess the acronym from a clue; "full" = spell out the full name from the clue alone
+  // (no acronym shown, and words of the name are blanked out of the clue).
   // In full-name mode the word PROTOCOL is filled in for free, and its letters don't count as hits.
   const HM_WORDS = window.HANGMAN_WORDS || [];
   const HM_MAX = 6; // misses allowed per round
   const HM_TIERS = { 1: ['Easy', '#59C059'], 2: ['Medium', '#FFAB19'], 3: ['Hard', '#FF6680'] };
-  const HM_MODES = { acr: ['🔤', 'Acronym', 'Guess the acronym from a clue'], full: ['📜', 'Full name', 'Spell out the whole name from the acronym'] };
+  const HM_MODES = { acr: ['🔤', 'Acronym', 'Guess the acronym from a clue'], full: ['📜', 'Full name', 'Spell out the whole name from a clue'] };
   const hmTierFor = (round) => (round <= 5 ? 1 : round <= 12 ? 2 : 3);
   let HM = null; // the current run: { mode, round, wins, used, wi, guessed, misses, hint, state: play|won|lost, newBest }
   let hmView = 'acr'; // which leaderboard is showing
@@ -1515,6 +1516,11 @@
   const hmFullName = (W) => (W.full || W.name.replace(/\s*\([^)]*\)/g, '')).toUpperCase().trim();
   // words whose full name is just the acronym again (QUIC, Kerberos…) make no sense in full-name mode
   const hmFits = (W, mode) => mode !== 'full' || hmFullName(W).replace(/[^A-Z0-9]/g, '') !== W.w.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  // full-name mode: hide words from the answer that the clue gives away ("file transfer" for FTP…)
+  const hmMaskClue = (W) => {
+    const stems = hmFullName(W).split(/[^A-Z]+/).filter((x) => x.length > 3 && x !== 'PROTOCOL').map((x) => x.slice(0, Math.max(4, x.length - 2)));
+    return W.clue.replace(/[A-Za-z]+/g, (word) => (stems.some((st) => word.toUpperCase().startsWith(st)) || word.toUpperCase() === W.w.toUpperCase() ? '＿'.repeat(Math.min(word.length, 6)) : word));
+  };
   const STAT_KEY = { acr: 'hm', full: 'hmFull' };
   const hmStats = (prog, mode = 'acr') => Object.assign({ best: 0, runs: 0, at: 0 }, (prog || P)[STAT_KEY[mode]] || {});
   // Anyone can play: a selected trainee plays as themselves, everyone else picks a player name (saved in this browser).
@@ -1688,7 +1694,7 @@
               <button class="btn big" style="--c:#4C97FF" data-act="hmStart" data-v="${HM.mode}">↻ Play again</button> <button class="btn ghost" data-act="hmMenu">Change mode</button>${who}</div>` : '';
       const hintBtn = `<button class="btn sm ghost" data-act="hmHint" ${HM.misses >= HM_MAX - 1 ? 'disabled' : ''}>💡 ${full ? 'Reveal a letter' : 'Hint'} (costs a miss)</button>`;
       const clue = full
-        ? `<span class="chip">${esc(W.cat)}</span><div class="hm-acr">${esc(W.w)}</div><p dir="auto">${esc(W.clue)}</p>${HM.hint || over ? '' : hintBtn}`
+        ? `<span class="chip">${esc(W.cat)}</span><p dir="auto">${esc(over ? W.clue : hmMaskClue(W))}</p>${HM.hint || over ? '' : hintBtn}`
         : `<span class="chip">${esc(W.cat)}</span><p dir="auto">${esc(W.clue)}</p>${HM.hint || over ? `<p class="hm-hint">💡 ${esc(W.hint)}</p>` : hintBtn}`;
       game = `<div class="hm-top"><span class="pill" style="--c:#5CB1D6">${HM_MODES[HM.mode][0]} ${HM_MODES[HM.mode][1]}</span><span class="pill" style="--c:#4C97FF">Round ${HM.round}</span><span class="pill" style="--c:${tierColor}">${tierName}</span>
           <span class="pill" style="--c:#9966FF">🔥 ${HM.wins} survived</span><span class="hm-lives" title="${HM_MAX - HM.misses} misses left">${lives}</span></div>

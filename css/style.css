@@ -795,7 +795,6 @@ body.editing .stage { border-color: var(--warn-line); }
 .hm-mode:hover { transform: translateY(-2px); border-color: var(--blue); }
 .hm-mode b { font-family: var(--head); font-size: 1.15rem; }
 .hm-mode .big-emoji { font-size: 2rem; margin: 0; }
-.hm-acr { font-family: var(--head); font-weight: 700; font-size: 2rem; letter-spacing: 3px; margin: 4px 0 0; }
 .hm-wordgrp { display: inline-flex; gap: 5px; }
 .hm-word { column-gap: 22px; row-gap: 10px; }
 .hm-word.full .hm-slot { width: 1.55rem; height: 2.2rem; font-size: 1.15rem; border-bottom-width: 3px; }
