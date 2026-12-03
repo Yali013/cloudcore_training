@@ -232,7 +232,7 @@
   try { trainerPw = (JSON.parse(sessionStorage.getItem(TRAINER) || 'null') || {}).pw || null; } catch (e) { /* storage unavailable */ }
   const isTrainer = () => !!trainerPw;
   const canEdit = () => isTrainer() || !SYNC.url; // without a sheet there's nothing to check the password against
-  const TR = { data: null, loading: false, err: '', sort: 'last', dir: -1 };
+  const TR = { data: null, loading: false, err: '', sort: 'last', dir: -1, prog: {} }; // prog: id -> {loading, err, p}
   const TR_ERR = {
     'wrong password': '❌ Wrong trainer password.',
     'no trainer password': 'The sheet has no trainer password yet. In Apps Script: ⚙️ Project Settings → Script properties → add TRAINER_PASSWORD.',
@@ -243,7 +243,14 @@
   const trainerFetch = (pw) => api({ action: 'list', password: pw });
   const trErr = (e) => TR_ERR[e.message] || `Couldn't reach the progress sheet (${e.message}). Check your connection and try again.`;
   const onTrainerPage = () => /^#\/trainer/.test(location.hash);
+  function trainerProgress(id) {
+    const e = TR.prog[id] = { loading: true };
+    api({ action: 'trainee', password: trainerPw, id }).then((d) => { e.p = d.found && d.progress ? Object.assign(emptyProgress(), d.progress) : null; e.missing = !d.found || !d.progress; })
+      .catch((ex) => { e.err = TR_ERR[ex.message] || (ex.message === 'no profile' || ex.message === 'failed' ? 'The sheet is running an older script. Push sync/Code.gs (or redeploy it) to see the detailed progress.' : `Couldn't load the detailed progress (${ex.message}).`); })
+      .finally(() => { e.loading = false; if (location.hash === '#/trainer/' + encodeURIComponent(id)) rerender(); });
+  }
   function trainerLoad() {
+    TR.prog = {};
     TR.loading = true; TR.err = ''; if (onTrainerPage()) rerender();
     trainerFetch(trainerPw).then((d) => { TR.data = d; })
       .catch((e) => { TR.err = trErr(e); if (e.message === 'wrong password') trainerLogout(true); })
@@ -1544,7 +1551,63 @@
       <div class="p-table-wrap"><table class="p-table tr-table"><thead><tr>${th}</tr></thead><tbody>${rows}</tbody></table></div>`
         : '<div class="empty">No trainees yet. They appear here as soon as they make progress on the site.</div>'}</div>`;
   }
+  // Everything one trainee completed, item by item, built from their full saved progress.
+  function trainerBreakdown(prog) {
+    const saved = P; P = prog; // the progress helpers read P
+    try {
+      const yes = '<span class="tb-yes" title="Done">✔</span>'; const no = '<span class="tb-no" title="Not yet">○</span>';
+      return course.chapters.map((ch) => {
+        const pct = chapterPct(ch);
+        let terms = 0; let termsAll = 0; let qPass = 0; let qAll = 0;
+        const secs = (ch.sections || []).map((sec, si) => {
+          const learned = sec.terms.map((_, ti) => !!P.flip[`${ch.id}|${si}|${ti}`]);
+          const n = learned.filter(Boolean).length; terms += n; termsAll += sec.terms.length;
+          const hasQ = (sec.quiz || []).length; const best = P.quiz[`${ch.id}|${si}`];
+          if (hasQ) { qAll++; if ((best || 0) >= 60) qPass++; }
+          const quiz = !hasQ ? '<span class="muted">no quiz</span>'
+            : best == null ? '<span class="muted">quiz not taken</span>'
+              : `${best >= 60 ? '✅' : '❌'} quiz best <b>${best}%</b>${P.quizFailed[`${ch.id}|${si}`] ? ' <span class="tb-flag">last try failed</span>' : ''}`;
+          const chips = sec.terms.map((t, ti) => `<span class="tb-term ${learned[ti] ? 'on' : ''}" dir="auto">${learned[ti] ? '✔ ' : ''}${esc(t.t || t.term || '')}</span>`).join('');
+          return `<div class="tb-sec"><div class="tb-sec-head"><b dir="auto">${esc(sec.title || `Section ${si + 1}`)}</b>
+            <span>📖 ${n}/${sec.terms.length} terms</span><span>${quiz}</span></div>
+            ${sec.terms.length ? `<details class="tb-terms"><summary>Show terms</summary><div class="tb-chips">${chips}</div></details>` : ''}</div>`;
+        }).join('');
+        const games = (ch.activities || []).map((a, ai) => {
+          const key = `${ch.id}|act|${ai}`; const T = GAME_TYPES[a.type] || ['🎮', a.type];
+          const extra = a.type === 'blitz' && (P.blitz || {})[key] ? ` <span class="muted">best ${P.blitz[key]}</span>`
+            : a.type === 'wordguess' && (P.wg[key] || []).length ? ` <span class="muted">${P.wg[key].length}/${(a.words || []).length} words</span>` : '';
+          return `<li>${P.act[key] ? yes : no} ${T[0]} <span dir="auto">${esc(a.title)}</span>${extra}</li>`;
+        }).join('');
+        const labs = (ch.labs || []).map((lab, li) => {
+          const key = `${ch.id}|${li}`; let sub = '';
+          if (lab.kind === 'interactive') sub = (lab.activities || []).map((a, ai) => `<li>${P.act[`${ch.id}|lab${li}|${ai}`] ? yes : no} <span dir="auto">${esc(a.title)}</span></li>`).join('');
+          else if (lab.kind !== 'external') sub = (lab.steps || []).map((st, k) => `<li>${P.checks[`${key}|${k}`] ? yes : no} <span dir="auto">${fmt(st)}</span></li>`).join('');
+          const cnt = lab.kind === 'interactive' ? `${(lab.activities || []).filter((_, ai) => P.act[`${ch.id}|lab${li}|${ai}`]).length}/${(lab.activities || []).length} missions`
+            : lab.kind === 'external' ? 'outside lab' : `${(lab.steps || []).filter((_, k) => P.checks[`${key}|${k}`]).length}/${(lab.steps || []).length} steps`;
+          return `<li>${P.lab[key] ? yes : no} <b dir="auto">${esc(lab.title)}</b> <span class="muted">${cnt}</span>${sub ? `<details class="tb-terms"><summary>Show steps</summary><ul class="tb-list">${sub}</ul></details>` : ''}</li>`;
+        }).join('');
+        let test = '';
+        if (ch.test) {
+          const wc = wtCount(ch); const mcq = hasTestQs(ch) ? (P.test[ch.id] != null ? `${P.test[ch.id] >= 70 ? '✅' : '❌'} multiple choice <b>${P.test[ch.id]}%</b>` : '<span class="muted">multiple choice not taken</span>') : '';
+          const wr = (writtenOf(ch).length || ch.test.locked) ? (wc.submitted ? `📝 written test submitted ${fmtDate(wc.submitted)} (${wc.done}${wc.total ? '/' + wc.total : ''} answered)` : wc.done ? `✍️ written test in progress: ${wc.done}${wc.total ? '/' + wc.total : ''} answered` : '<span class="muted">written test not started</span>') : '';
+          test = [wr, mcq].filter(Boolean).join(' · ') || '<span class="muted">test pending</span>';
+        }
+        return `<details class="tb-ch" style="--c:${esc(ch.color)}"><summary><span class="tb-ch-title">${esc(ch.icon)} ${ch.num}. ${esc(ch.title)}</span>
+          <span class="tb-ch-bar"><span class="bar"><i style="width:${pct}%"></i></span><b>${pct}%</b></span>
+          <span class="muted small">📖 ${terms}/${termsAll} · ❓ ${qPass}/${qAll} · 🎮 ${(ch.activities || []).filter((_, ai) => P.act[`${ch.id}|act|${ai}`]).length}/${(ch.activities || []).length} · 🧪 ${(ch.labs || []).filter((_, li) => P.lab[`${ch.id}|${li}`]).length}/${(ch.labs || []).length}</span></summary>
+          <div class="tb-body">
+            ${secs ? `<h4>📖 Terms & quizzes</h4>${secs}` : ''}
+            ${games ? `<h4>🎮 Mini-games</h4><ul class="tb-list">${games}</ul>` : ''}
+            ${labs ? `<h4>🧪 Labs</h4><ul class="tb-list">${labs}</ul>` : ''}
+            ${test ? `<h4>🏆 Test</h4><p>${test}</p>` : ''}
+          </div></details>`;
+      }).join('');
+    } finally { P = saved; }
+  }
   function trainerDetail(r) {
+    const id = String(r['Trainee ID']);
+    if (!TR.prog[id]) trainerProgress(id);
+    const detail = TR.prog[id];
     const pct = pctOf(r['Overall %']) || 0;
     const chapters = String(r['Progress per chapter'] || '').split('\n').filter(Boolean).map((line) => {
       const m = line.match(/^(.*):\s*(\d+)%\s*$/); const name = m ? m[1] : line; const p = m ? +m[2] : 0;
@@ -1571,7 +1634,11 @@
       </div>
       ${extra ? `<div class="tr-extra">${extra}</div>` : ''}
       <div class="tr-cols"><section class="tr-box"><h2>📊 Chapters</h2>${chapters || '<p class="muted">No chapter data yet.</p>'}</section>
-      <section class="tr-box"><h2>📝 Test answers</h2>${ans || '<p class="muted">No written test answers yet.</p>'}</section></div>`;
+      <section class="tr-box"><h2>📝 Test answers</h2>${ans || '<p class="muted">No written test answers yet.</p>'}</section></div>
+      <section class="tr-box tr-exact"><div class="row between"><h2>🔍 Exactly what they completed</h2>${detail && detail.p ? '<span class="row"><button class="btn sm ghost" data-act="tbOpenAll">Expand all</button><button class="btn sm ghost" data-act="tbCloseAll">Collapse all</button></span>' : ''}</div>
+        <p class="muted small">✔ done · ○ not yet. Click a chapter for its terms, quizzes, mini-games, labs and test.</p>
+        ${!detail || detail.loading ? '<p class="muted">⏳ Loading their saved progress…</p>' : detail.err ? `<p class="err">${esc(detail.err)}</p>` : detail.missing ? '<p class="muted">No detailed progress saved yet. It appears after their next visit.</p>' : trainerBreakdown(detail.p)}
+      </section>`;
   }
 
   function renderProgress() {
@@ -1858,6 +1925,7 @@
       }
       case 'progExport': exportProgress(); toast('⬇ Progress file downloaded'); break;
       case 'trRefresh': trainerLoad(); break;
+      case 'tbOpenAll': case 'tbCloseAll': app.querySelectorAll('.tb-ch').forEach((d) => { d.open = act === 'tbOpenAll'; }); break;
       case 'trLock': trainerLogout(); location.hash = '#/'; break;
       case 'trSort': if (TR.sort === k) TR.dir = -TR.dir; else { TR.sort = k; TR.dir = k === 'name' ? 1 : -1; } rerender(); break;
       case 'trOpen': location.hash = '#/trainer/' + el.dataset.id; break;

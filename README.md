@@ -57,7 +57,7 @@ The secret is a Google sign-in token for the account that owns the script. GitHu
 ### 🧑‍🏫 Trainer mode
 
 Trainers and trainees use the same site. Trainers unlock extra features with a **trainer password**:
-- the **🧑‍🏫 Trainer** button (top bar) opens a **dashboard of every trainee**, read live from the sheet: last active, overall %, XP, terms, quizzes, games, labs and tests. You can sort and filter it. Click a trainee to see their per-chapter progress and their **written test answers**. Any columns you add to the Trainees tab (e.g. "Grade") show up there too.
+- the **🧑‍🏫 Trainer** button (top bar) opens a **dashboard of every trainee**, read live from the sheet: last active, overall %, XP, terms, quizzes, games, labs and tests. You can sort and filter it. Click a trainee to see their per-chapter progress, their **written test answers**, and **exactly what they completed**: for every chapter, which terms they learned, each quiz's best score (and whether the last try failed), each mini-game, each lab step or mission, and their test status. Any columns you add to the Trainees tab (e.g. "Grade") show up there too.
 - **✏️ Edit** mode appears only in trainer mode.
 - **🗑 Remove trainee** on a trainee's dashboard page, or 🗑 on their card on the "Who's learning?" page, removes them for everyone: their progress and test answers are deleted from the sheet and from the site.
 

@@ -722,3 +722,27 @@ body.editing .stage { border-color: var(--warn-line); }
 .size-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 16px; }
 .size-choice { min-width: 64px; border: 3px solid var(--line); background: var(--card); color: var(--ink); border-radius: 14px; padding: 8px 12px; cursor: pointer; font-family: var(--head); font-weight: 600; }
 .size-choice.on { border-color: var(--green); background: var(--ok-bg); }
+
+/* ---------- trainer: exact progress ---------- */
+.tr-exact { margin-top: 18px; }
+.tr-exact h2 { margin: 0; }
+.tb-ch { border: 2px solid var(--line); border-left: 6px solid var(--c); border-radius: 14px; margin: 8px 0; background: var(--card); }
+.tb-ch > summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 10px 14px; }
+.tb-ch-title { font-family: var(--head); font-weight: 600; min-width: 200px; flex: 1; }
+.tb-ch-bar { display: inline-flex; align-items: center; gap: 8px; }
+.tb-ch-bar .bar { display: inline-block; width: 110px; height: 11px; }
+.tb-body { padding: 0 16px 14px; }
+.tb-body h4 { margin: 14px 0 6px; font-family: var(--head); font-size: 1rem; }
+.tb-sec { border-top: 1.5px solid var(--divider); padding: 8px 0; }
+.tb-sec-head { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; }
+.tb-sec-head b { flex: 1; min-width: 180px; }
+.tb-flag { font-size: .75rem; background: var(--warn-bg); color: var(--warn-ink); border-radius: 999px; padding: 1px 8px; }
+.tb-terms summary { cursor: pointer; color: var(--muted); font-size: .85rem; margin-top: 4px; }
+.tb-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.tb-term { font-size: .8rem; border: 1.5px solid var(--line); border-radius: 999px; padding: 1px 9px; color: var(--muted); }
+.tb-term.on { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok-ink); }
+.tb-list { list-style: none; padding: 0; margin: 4px 0; }
+.tb-list li { padding: 3px 0; }
+.tb-list .tb-list { padding-left: 22px; }
+.tb-yes { color: var(--ok-ink); font-weight: 700; display: inline-block; width: 1.2em; }
+.tb-no { color: var(--muted); display: inline-block; width: 1.2em; }

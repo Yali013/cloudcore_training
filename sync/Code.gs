@@ -43,6 +43,7 @@ function doPost(e) {
   try {
     if (d.action === 'list') return trainerOnly(d) || json({ ok: true, trainees: summaries(ss), answers: rows(ss, ANSWERS), at: new Date() });
     if (d.action === 'roster') return json({ ok: true, trainees: roster(ss) });
+    if (d.action === 'trainee') return trainerOnly(d) || json(load(ss, String(d.id || ''))); // full progress, for the trainer dashboard
     if (d.action === 'load') return json(load(ss, String(d.id || '')));
     if (d.action === 'delete') return trainerOnly(d) || locked(() => removeTrainee(ss, String(d.id || '')));
     if (d.action === 'profile') return locked(() => saveProfile(ss, d));
