@@ -789,3 +789,18 @@ body.editing .stage { border-color: var(--warn-line); }
 .hm-name { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin: 14px 0 8px; }
 .hm-name .search { max-width: 280px; }
 .hm-board-list .icon-btn { padding: 2px 6px; }
+/* hangman modes */
+.hm-modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 14px 0; }
+.hm-mode { display: flex; flex-direction: column; align-items: center; gap: 4px; border: 3px solid var(--line); background: var(--card); color: var(--ink); border-radius: 18px; padding: 14px; cursor: pointer; box-shadow: 0 4px 0 var(--shl); transition: transform .1s; }
+.hm-mode:hover { transform: translateY(-2px); border-color: var(--blue); }
+.hm-mode b { font-family: var(--head); font-size: 1.15rem; }
+.hm-mode .big-emoji { font-size: 2rem; margin: 0; }
+.hm-acr { font-family: var(--head); font-weight: 700; font-size: 2rem; letter-spacing: 3px; margin: 4px 0 0; }
+.hm-wordgrp { display: inline-flex; gap: 5px; }
+.hm-word { column-gap: 22px; row-gap: 10px; }
+.hm-word.full .hm-slot { width: 1.55rem; height: 2.2rem; font-size: 1.15rem; border-bottom-width: 3px; }
+.hm-slot.given { color: var(--muted); border-bottom-style: dotted; font-style: italic; }
+.hm-tabs { display: flex; gap: 6px; margin: 8px 0 4px; }
+.hm-tab { flex: 1; border: 2px solid var(--line); background: var(--card); color: var(--ink); border-radius: 12px; padding: 6px 8px; cursor: pointer; font-family: var(--head); font-weight: 600; font-size: .85rem; }
+.hm-tab.on { border-color: var(--blue); background: var(--info-bg); }
+@media (max-width: 520px) { .hm-word.full .hm-slot { width: 1.05rem; height: 1.7rem; font-size: .95rem; } .hm-word.full .hm-wordgrp { gap: 2px; } .hm-word.full { column-gap: 14px; } }

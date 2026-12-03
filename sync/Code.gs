@@ -9,7 +9,8 @@
  *                       a trainee whose row is deleted here is removed from the site too.
  *   • "Test answers"  – one row per trainee per chapter test (their written answers)
  *   • "Progress data" – (hidden) each trainee's full saved progress. Don't edit it by hand.
- *   • "Hangman"       – Protocol Hangman leaderboard: each trainee's best run.
+ *   • "Hangman"       – Protocol Hangman leaderboards: each player's best run
+ *     "Hangman (full name)"  (acronym mode / full-name mode). Players don't have to be trainees.
  *
  * SHARED_KEY must match the key in js/sync-config.js on the site.
  *
@@ -24,6 +25,8 @@ const TRAINEES = 'Trainees';
 const ANSWERS = 'Test answers';
 const DATA = 'Progress data';
 const HANGMAN = 'Hangman';
+const HANGMAN_FULL = 'Hangman (full name)';
+const hmSheetName = (mode) => (mode === 'full' ? HANGMAN_FULL : HANGMAN);
 const H_HEAD = ['Trainee ID', 'Name', 'Avatar', 'Best rounds', 'Best on', 'Runs played'];
 const T_HEAD = ['Trainee ID', 'Name', 'Avatar', 'Last update', 'Overall %', 'XP', 'Level', 'Terms learned',
   'Quizzes passed', 'Mini-games', 'Labs done', 'Tests submitted', 'Progress per chapter', 'Progress JSON'];
@@ -46,9 +49,9 @@ function doPost(e) {
   try {
     if (d.action === 'list') return trainerOnly(d) || json({ ok: true, trainees: summaries(ss), answers: rows(ss, ANSWERS), at: new Date() });
     if (d.action === 'roster') return json({ ok: true, trainees: roster(ss) });
-    if (d.action === 'hm_board') return json({ ok: true, board: hangmanBoard(ss) });
+    if (d.action === 'hm_board') return json({ ok: true, board: hangmanBoard(ss, d.mode) });
     if (d.action === 'hm_score') return locked(() => hangmanScore(ss, d));
-    if (d.action === 'hm_delete') return trainerOnly(d) || locked(() => removeRows(ss, [HANGMAN], String(d.id || '')));
+    if (d.action === 'hm_delete') return trainerOnly(d) || locked(() => removeRows(ss, [hmSheetName(d.mode)], String(d.id || '')));
     if (d.action === 'trainee') return trainerOnly(d) || json(load(ss, String(d.id || ''))); // full progress, for the trainer dashboard
     if (d.action === 'load') return json(load(ss, String(d.id || '')));
     if (d.action === 'delete') return trainerOnly(d) || locked(() => removeTrainee(ss, String(d.id || '')));
@@ -87,6 +90,7 @@ function save(ss, d) {
 
   // Protocol Hangman leaderboard
   if (s.hangman) hangmanScore(ss, { player: p, best: s.hangman.best, runs: s.hangman.runs, at: s.hangman.at });
+  if (s.hangmanFull) hangmanScore(ss, { mode: 'full', player: p, best: s.hangmanFull.best, runs: s.hangmanFull.runs, at: s.hangmanFull.at });
 
   // full progress, split over as many cells as needed ("~" prefix keeps every piece plain text)
   const parts = [];
@@ -118,6 +122,7 @@ function saveProfile(ss, d) {
   set(ss.getSheetByName(DATA), 2, 3);
   set(ss.getSheetByName(ANSWERS), 2, 0);
   set(ss.getSheetByName(HANGMAN), 2, 3);
+  set(ss.getSheetByName(HANGMAN_FULL), 2, 3);
   return { ok: true };
 }
 
@@ -129,8 +134,8 @@ function roster(ss) {
 }
 
 // ---------- Protocol Hangman leaderboard (best first; on a tie, whoever got there first) ----------
-function hangmanBoard(ss) {
-  return rows(ss, HANGMAN)
+function hangmanBoard(ss, mode) {
+  return rows(ss, hmSheetName(mode))
     .map((r) => ({ id: String(r['Trainee ID']), name: r.Name, avatar: r.Avatar, best: Number(r['Best rounds']) || 0, at: r['Best on'] }))
     .filter((r) => r.best > 0)
     .sort((a, b) => b.best - a.best || new Date(a.at) - new Date(b.at))
@@ -145,7 +150,7 @@ function hangmanScore(ss, d) {
   const best = Math.max(0, Math.min(Number(d.best) || 0, 999));
   if (!id || !name) return { ok: false, error: 'no player' };
   if (!best) return { ok: true };
-  const h = sheet(ss, HANGMAN, H_HEAD);
+  const h = sheet(ss, hmSheetName(d.mode), H_HEAD);
   const r = findRow(h, id);
   const runs = Number(d.runs) || 0;
   if (r > 0 && (Number(h.getRange(r, 4).getValue()) || 0) >= best) {
@@ -197,7 +202,7 @@ function summaries(ss) {
 }
 
 function removeTrainee(ss, id) {
-  return removeRows(ss, [TRAINEES, ANSWERS, DATA, HANGMAN], id);
+  return removeRows(ss, [TRAINEES, ANSWERS, DATA, HANGMAN, HANGMAN_FULL], id);
 }
 
 function removeRows(ss, names, id) {

@@ -120,7 +120,8 @@
     const li = levelInfo();
     return { overall: overallPct(), xp: P.xp, level: `${li.lvl} · ${li.title}`, terms: `${terms}/${termsAll}`, quizzes: `${qz}/${qzAll}`,
       games: `${games}/${gamesAll}`, labs: `${labs}/${labsAll}`, tests: tests.join(', ') || '—', chapters: per.join('\n'),
-      hangman: P.hm && P.hm.best ? { best: P.hm.best, runs: P.hm.runs || 0, at: P.hm.at || null } : null };
+      hangman: P.hm && P.hm.best ? { best: P.hm.best, runs: P.hm.runs || 0, at: P.hm.at || null } : null,
+      hangmanFull: P.hmFull && P.hmFull.best ? { best: P.hmFull.best, runs: P.hmFull.runs || 0, at: P.hmFull.at || null } : null };
   }
   function syncPayload() {
     const p = me();
@@ -1479,36 +1480,46 @@
     });
   }
 
-  // ---------- PROTOCOL HANGMAN (survival mode + leaderboard) ----------
+  // ---------- PROTOCOL HANGMAN (survival mode + leaderboards) ----------
+  // Two modes: "acr" = guess the acronym from a clue; "full" = spell out the full name (the acronym is the clue).
+  // In full-name mode the word PROTOCOL is filled in for free, and its letters don't count as hits.
   const HM_WORDS = window.HANGMAN_WORDS || [];
   const HM_MAX = 6; // misses allowed per round
   const HM_TIERS = { 1: ['Easy', '#59C059'], 2: ['Medium', '#FFAB19'], 3: ['Hard', '#FF6680'] };
+  const HM_MODES = { acr: ['🔤', 'Acronym', 'Guess the acronym from a clue'], full: ['📜', 'Full name', 'Spell out the whole name from the acronym'] };
   const hmTierFor = (round) => (round <= 5 ? 1 : round <= 12 ? 2 : 3);
-  let HM = null; // the current run: { round, wins, used, wi, guessed, misses, hint, state: play|won|lost, newBest }
-  const BOARD = { list: null, loading: false, err: '', at: 0 };
-  const hmStats = (prog) => Object.assign({ best: 0, runs: 0, at: 0 }, (prog || P).hm || {});
+  let HM = null; // the current run: { mode, round, wins, used, wi, guessed, misses, hint, state: play|won|lost, newBest }
+  let hmView = 'acr'; // which leaderboard is showing
+  const BOARDS = { acr: { list: null, loading: false, err: '', at: 0 }, full: { list: null, loading: false, err: '', at: 0 } };
+  const hmFullName = (W) => (W.full || W.name.replace(/\s*\([^)]*\)/g, '')).toUpperCase().trim();
+  // words whose full name is just the acronym again (QUIC, Kerberos…) make no sense in full-name mode
+  const hmFits = (W, mode) => mode !== 'full' || hmFullName(W).replace(/[^A-Z0-9]/g, '') !== W.w.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const STAT_KEY = { acr: 'hm', full: 'hmFull' };
+  const hmStats = (prog, mode = 'acr') => Object.assign({ best: 0, runs: 0, at: 0 }, (prog || P)[STAT_KEY[mode]] || {});
   // Anyone can play: a selected trainee plays as themselves, everyone else picks a player name (saved in this browser).
   const KEY_GUEST = 'cca_hm_guest';
   const hmGuest = () => store.get(KEY_GUEST);
+  const guestStats = (g, mode) => Object.assign({ best: 0, runs: 0, at: 0 }, g ? (mode === 'full' ? g.full : { best: g.best, runs: g.runs, at: g.at }) || {} : {});
   function hmPlayer() {
     const p = me(); if (p) return { id: p.id, name: p.name, avatar: avatar(p), trainee: true };
     const g = hmGuest(); return g && g.name ? { id: g.id, name: g.name, avatar: avatar(g), trainee: false } : null;
   }
-  const hmMine = () => (me() ? hmStats() : Object.assign({ best: 0, runs: 0, at: 0 }, hmGuest() || {}));
+  const hmMine = (mode = 'acr') => (me() ? hmStats(P, mode) : guestStats(hmGuest(), mode));
   function hmSetGuest(name) {
     const g = hmGuest() || { id: 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), created: Date.now() };
     g.name = name; store.set(KEY_GUEST, g); return g;
   }
   // Send this player's best to the leaderboard (the sheet keeps the higher score).
-  function hmSubmit() {
-    const pl = hmPlayer(); const m = hmMine();
+  function hmSubmit(mode) {
+    const pl = hmPlayer(); const m = hmMine(mode);
     if (!SYNC.url || !pl || !m.best) return Promise.resolve();
-    return api({ action: 'hm_score', player: { id: pl.id, name: pl.name, avatar: pl.avatar }, best: m.best, runs: m.runs, at: m.at }).catch(() => {});
+    return api({ action: 'hm_score', mode, player: { id: pl.id, name: pl.name, avatar: pl.avatar }, best: m.best, runs: m.runs, at: m.at }).catch(() => {});
   }
   function hmPick(round) {
     const want = hmTierFor(round);
-    let pool = HM_WORDS.map((_, i) => i).filter((i) => !HM.used.includes(i));
-    if (!pool.length) { HM.used = []; pool = HM_WORDS.map((_, i) => i); } // played them all: reshuffle
+    const all = HM_WORDS.map((_, i) => i).filter((i) => hmFits(HM_WORDS[i], HM.mode));
+    let pool = all.filter((i) => !HM.used.includes(i));
+    if (!pool.length) { HM.used = []; pool = all; } // played them all: reshuffle
     const exact = pool.filter((i) => HM_WORDS[i].tier === want);
     const near = pool.filter((i) => Math.abs(HM_WORDS[i].tier - want) === 1);
     const from = exact.length ? exact : near.length ? near : pool;
@@ -1518,54 +1529,77 @@
     HM.round++; HM.wi = hmPick(HM.round); HM.used.push(HM.wi);
     HM.guessed = []; HM.misses = 0; HM.hint = false; HM.state = 'play';
   }
-  function hmStart() { if (!hmPlayer()) return; HM = { round: 0, wins: 0, used: [], newBest: false }; hmNewRound(); rerender(); }
-  const hmWord = () => HM_WORDS[HM.wi].w.toUpperCase();
-  const hmLetters = (w) => [...new Set(w.replace(/[^A-Z]/g, '').split(''))];
+  function hmStart(mode) {
+    if (!hmPlayer()) return;
+    mode = HM_MODES[mode] ? mode : hmView; hmView = mode;
+    HM = { mode, round: 0, wins: 0, used: [], newBest: false }; hmNewRound(); rerender();
+  }
+  // What the player must spell this round: the text, and the positions given for free (PROTOCOL in full-name mode).
+  function hmTarget() {
+    const W = HM_WORDS[HM.wi];
+    if (HM.mode !== 'full') return { text: W.w.toUpperCase(), given: new Set() };
+    const text = hmFullName(W); const given = new Set(); const re = /PROTOCOL/g; let m;
+    while ((m = re.exec(text))) for (let i = m.index; i < m.index + 8; i++) given.add(i);
+    return { text, given };
+  }
+  // letters that still count: those that appear outside the free positions
+  const hmNeeded = (t) => [...new Set(t.text.split('').filter((c, i) => /[A-Z]/.test(c) && !t.given.has(i)))];
   function hmGuess(c) {
     if (!HM || HM.state !== 'play' || HM.guessed.includes(c)) return;
     HM.guessed.push(c);
-    const w = hmWord();
-    if (w.includes(c)) beep(true); else { HM.misses++; beep(false); }
-    if (hmLetters(w).every((l) => HM.guessed.includes(l))) hmWin();
+    const need = hmNeeded(hmTarget());
+    if (need.includes(c)) beep(true); else { HM.misses++; beep(false); }
+    if (need.every((l) => HM.guessed.includes(l))) hmWin();
     else if (HM.misses >= HM_MAX) hmLose();
     rerender();
   }
-  function hmUseHint() { if (HM && HM.state === 'play' && !HM.hint) { HM.hint = true; HM.misses++; if (HM.misses >= HM_MAX) hmLose(); rerender(); } }
+  function hmUseHint() {
+    if (!HM || HM.state !== 'play' || HM.hint) return;
+    HM.hint = true; HM.misses++;
+    if (HM.mode === 'full') { // reveal one letter that's still missing
+      const left = hmNeeded(hmTarget()).filter((l) => !HM.guessed.includes(l));
+      if (left.length) HM.guessed.push(left[Math.floor(Math.random() * left.length)]);
+      if (hmNeeded(hmTarget()).every((l) => HM.guessed.includes(l))) { hmWin(); rerender(); return; }
+    }
+    if (HM.misses >= HM_MAX) hmLose();
+    rerender();
+  }
   function hmRecord(final) {
-    const h = hmMine(); let better = false;
+    const mode = HM.mode; const h = hmMine(mode); let better = false;
     if (final) h.runs++;
     if (HM.wins > h.best) { h.best = HM.wins; h.at = Date.now(); HM.newBest = true; better = true; }
-    if (me()) { P.hm = { best: h.best, runs: h.runs, at: h.at }; saveP(); } // trainees: kept with their progress
-    else { const g = hmGuest(); Object.assign(g, { best: h.best, runs: h.runs, at: h.at }); store.set(KEY_GUEST, g); }
-    if (better && !final) hmSubmit();
+    const rec = { best: h.best, runs: h.runs, at: h.at };
+    if (me()) { P[STAT_KEY[mode]] = rec; saveP(); } // trainees: kept with their progress
+    else { const g = hmGuest(); if (mode === 'full') g.full = rec; else Object.assign(g, rec); store.set(KEY_GUEST, g); }
+    if (better && !final) hmSubmit(mode);
   }
   function hmWin() {
     HM.state = 'won'; HM.wins++;
-    const wasBest = hmMine().best; hmRecord(false);
+    const wasBest = hmMine(HM.mode).best; hmRecord(false);
     confetti(HM.wins > wasBest && wasBest > 0 ? 120 : 40);
   }
   function hmLose() {
     HM.state = 'lost'; hmRecord(true);
-    // save right away, then refresh the leaderboard
-    BOARD.at = 0;
-    hmSubmit().then(() => loadBoard(true));
+    const mode = HM.mode; BOARDS[mode].at = 0;
+    hmSubmit(mode).then(() => loadBoard(mode, true)); // save right away, then refresh the leaderboard
   }
-  function hmNext() { if (HM && HM.state === 'won') { hmNewRound(); rerender(); } else if (!HM || HM.state === 'lost') hmStart(); }
-  function loadBoard(force) {
-    if (!SYNC.url || BOARD.loading || (!force && Date.now() - BOARD.at < 20000)) return;
-    BOARD.loading = true; BOARD.err = ''; BOARD.at = Date.now();
-    api({ action: 'hm_board' }).then((d) => { BOARD.list = (d.board || []).map((r) => ({ id: String(r.id), name: String(r.name || '?'), avatar: String(r.avatar || ''), best: Number(r.best) || 0, at: r.at })); })
-      .catch((e) => { BOARD.err = e.message === 'no profile' ? 'The leaderboard needs the latest sheet script.' : "Couldn't load the leaderboard right now."; })
-      .finally(() => { BOARD.loading = false; if (app.querySelector('.hm-page')) rerender(); });
+  function hmNext() { if (HM && HM.state === 'won') { hmNewRound(); rerender(); } else if (!HM || HM.state === 'lost') hmStart(HM ? HM.mode : hmView); }
+  function loadBoard(mode, force) {
+    const B = BOARDS[mode];
+    if (!SYNC.url || B.loading || (!force && Date.now() - B.at < 20000)) return;
+    B.loading = true; B.err = ''; B.at = Date.now();
+    api({ action: 'hm_board', mode }).then((d) => { B.list = (d.board || []).map((r) => ({ id: String(r.id), name: String(r.name || '?'), avatar: String(r.avatar || ''), best: Number(r.best) || 0, at: r.at })); })
+      .catch(() => { B.err = "Couldn't load the leaderboard right now."; })
+      .finally(() => { B.loading = false; if (app.querySelector('.hm-page')) rerender(); });
   }
-  function boardEntries() {
+  function boardEntries(mode) {
     let list;
-    if (SYNC.url) list = (BOARD.list || []).slice();
+    if (SYNC.url) list = (BOARDS[mode].list || []).slice();
     else {
-      list = profiles.list.map((p) => { const h = hmStats(loadProgress(p.id)); return { id: p.id, name: p.name, avatar: avatar(p), best: h.best, at: h.at }; });
-      const g = hmGuest(); if (g && g.name && g.best) list.push({ id: g.id, name: g.name, avatar: avatar(g), best: g.best, at: g.at });
+      list = profiles.list.map((p) => { const h = hmStats(loadProgress(p.id), mode); return { id: p.id, name: p.name, avatar: avatar(p), best: h.best, at: h.at }; });
+      const g = hmGuest(); const gs = guestStats(g, mode); if (g && g.name && gs.best) list.push({ id: g.id, name: g.name, avatar: avatar(g), best: gs.best, at: gs.at });
     }
-    const p = hmPlayer(); const mine = hmMine();
+    const p = hmPlayer(); const mine = hmMine(mode);
     if (p && mine.best > 0) { // my own score is always current, even before the sheet catches up
       const r = list.find((x) => x.id === p.id);
       if (!r) list.push({ id: p.id, name: p.name, avatar: p.avatar, best: mine.best, at: mine.at });
@@ -1582,62 +1616,77 @@
       ${part(5, '<line x1="105" y1="105" x2="88" y2="135"/>')}${part(6, '<line x1="105" y1="105" x2="122" y2="135"/>')}
       ${m >= HM_MAX ? '<g class="hm-face"><line x1="99" y1="42" x2="103" y2="46"/><line x1="103" y1="42" x2="99" y2="46"/><line x1="107" y1="42" x2="111" y2="46"/><line x1="111" y1="42" x2="107" y2="46"/></g>' : ''}</svg>`;
   }
+  function hmSlots(t, over) {
+    // one group per word, so long names wrap between words and never inside one
+    const words = []; let curW = [];
+    t.text.split('').forEach((c, i) => {
+      if (c === ' ') { words.push(curW); curW = []; return; }
+      let cell;
+      if (!/[A-Z]/.test(c)) cell = `<span class="hm-slot free">${esc(c)}</span>`;
+      else if (t.given.has(i)) cell = `<span class="hm-slot given" title="Given for free">${c}</span>`;
+      else { const got = HM.guessed.includes(c); cell = `<span class="hm-slot ${got ? 'got' : over ? 'missed' : ''}">${got || over ? c : ''}</span>`; }
+      curW.push(cell);
+    });
+    words.push(curW);
+    return words.map((w) => `<span class="hm-wordgrp">${w.join('')}</span>`).join('');
+  }
   function renderHangman() {
-    cur = null; loadBoard();
-    const mine = hmMine(); const p = hmPlayer();
+    cur = null; loadBoard(hmView);
+    const p = hmPlayer();
     const who = !p ? '' : p.trainee
       ? `<p class="muted small">Playing as ${esc(p.avatar)} <b>${esc(p.name)}</b> · <a href="#/who">not you?</a></p>`
       : `<p class="muted small">Playing as ${esc(p.avatar)} <b>${esc(p.name)}</b> · <button type="button" class="linkbtn" data-act="hmRename">change name</button></p>`;
+    const bestTxt = (mode) => { const s = hmMine(mode); return s.best ? `Your best: <b>${s.best}</b> · ${s.runs} run${s.runs === 1 ? '' : 's'}` : 'No runs yet'; };
     let game;
     if (!HM && !p) {
       game = `<div class="hm-start"><div class="big-emoji">🪢</div><h2>Survive as many rounds as you can</h2>
         <p>Anyone can play: trainees, trainers, the whole team. Pick a name for the leaderboard.</p>
         <form class="hm-name" id="hmNameForm" autocomplete="off"><input id="hmName" class="search" maxlength="30" placeholder="Your name or nickname" dir="auto" required>
-          <button class="btn big" style="--c:#59C059" type="submit">▶ Play</button></form>
+          <button class="btn big" style="--c:#59C059" type="submit">Continue →</button></form>
         <p class="muted small">Are you a trainee? <a href="#/who">Pick your trainee name</a> instead, so your score is kept with your progress.</p></div>`;
     } else if (!HM) {
       game = `<div class="hm-start"><div class="big-emoji">🪢</div><h2>Survive as many rounds as you can</h2>${who}
-        <p>Each round is one protocol. Read the clue and guess its letters. You can miss <b>${HM_MAX}</b> times per round. Lose a round and your run is over.</p>
-        <p class="muted">Rounds 1–5 are easy, 6–12 medium, then it gets hard. 💡 Hints cost one miss.</p>
-        <p>${mine.best ? `Your best: <b>${mine.best}</b> round${mine.best === 1 ? '' : 's'} · ${mine.runs} run${mine.runs === 1 ? '' : 's'} played` : 'No runs yet. Set the first score!'}</p>
-        <button class="btn big" style="--c:#59C059" data-act="hmStart">▶ Start a run</button><p class="muted small">Tip: type letters on your keyboard; Enter for the next round.</p></div>`;
+        <p>Each round is one protocol. You can miss <b>${HM_MAX}</b> times per round. Lose a round and your run is over. Rounds 1–5 are easy, 6–12 medium, then it gets hard.</p>
+        <div class="hm-modes">${Object.entries(HM_MODES).map(([k, [ico, name, desc]]) => `<button class="hm-mode" data-act="hmStart" data-v="${k}"><span class="big-emoji">${ico}</span><b>${name}</b><small>${desc}</small><small class="muted">${bestTxt(k)}</small></button>`).join('')}</div>
+        <p class="muted small">In full-name mode, the word <b>PROTOCOL</b> is filled in for you, and its letters don't count as hits. 💡 Hints cost one miss. Type on your keyboard; Enter for the next round.</p></div>`;
     } else {
-      const W = HM_WORDS[HM.wi]; const word = hmWord(); const over = HM.state !== 'play';
+      const W = HM_WORDS[HM.wi]; const t = hmTarget(); const over = HM.state !== 'play'; const full = HM.mode === 'full';
+      const need = hmNeeded(t);
       const [tierName, tierColor] = HM_TIERS[W.tier] || HM_TIERS[1];
-      const slots = word.split('').map((c) => {
-        if (!/[A-Z]/.test(c)) return `<span class="hm-slot free">${esc(c)}</span>`;
-        const got = HM.guessed.includes(c);
-        return `<span class="hm-slot ${got ? 'got' : over ? 'missed' : ''}">${got || over ? c : ''}</span>`;
-      }).join('');
       const kb = ['QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'].map((row) => `<div class="kb-row">${row.split('').map((c) => {
-        const used = HM.guessed.includes(c); const st = used ? (word.includes(c) ? 'c-g' : 'c-b') : '';
+        const used = HM.guessed.includes(c); const st = used ? (need.includes(c) ? 'c-g' : 'c-b') : '';
         return `<button class="kb-key ${st}" data-act="hmKey" data-key="${c}" ${used || over ? 'disabled' : ''}>${c}</button>`;
       }).join('')}</div>`).join('');
       const lives = Array.from({ length: HM_MAX }, (_, i) => (i < HM_MAX - HM.misses ? '❤️' : '🖤')).join('');
+      const answer = `<b>${esc(W.w)}</b> = ${esc(W.name)}`;
       const result = HM.state === 'won'
-        ? `<div class="hm-result ok"><b>✔ ${esc(W.w)}</b> = ${esc(W.name)}<p>Round ${HM.round} survived! ${HM.newBest ? '🏆 New personal best!' : ''}</p>
+        ? `<div class="hm-result ok">✔ ${answer}<p>Round ${HM.round} survived! ${HM.newBest ? '🏆 New personal best!' : ''}</p>
             <button class="btn big" style="--c:#59C059" data-act="hmNext">Next round →</button></div>`
         : HM.state === 'lost'
-          ? `<div class="hm-result bad"><b>💀 It was ${esc(W.w)}</b> = ${esc(W.name)}<p>Run over: you survived <b>${HM.wins}</b> round${HM.wins === 1 ? '' : 's'}.${HM.newBest ? ' 🏆 New personal best!' : ` Your best is ${mine.best}.`}</p>
-              <button class="btn big" style="--c:#4C97FF" data-act="hmStart">↻ Play again</button>${who}</div>` : '';
-      game = `<div class="hm-top"><span class="pill" style="--c:#4C97FF">Round ${HM.round}</span><span class="pill" style="--c:${tierColor}">${tierName}</span>
+          ? `<div class="hm-result bad">💀 It was ${answer}<p>Run over: you survived <b>${HM.wins}</b> round${HM.wins === 1 ? '' : 's'}.${HM.newBest ? ' 🏆 New personal best!' : ` Your best is ${hmMine(HM.mode).best}.`}</p>
+              <button class="btn big" style="--c:#4C97FF" data-act="hmStart" data-v="${HM.mode}">↻ Play again</button> <button class="btn ghost" data-act="hmMenu">Change mode</button>${who}</div>` : '';
+      const hintBtn = `<button class="btn sm ghost" data-act="hmHint" ${HM.misses >= HM_MAX - 1 ? 'disabled' : ''}>💡 ${full ? 'Reveal a letter' : 'Hint'} (costs a miss)</button>`;
+      const clue = full
+        ? `<span class="chip">${esc(W.cat)}</span><div class="hm-acr">${esc(W.w)}</div><p dir="auto">${esc(W.clue)}</p>${HM.hint || over ? '' : hintBtn}`
+        : `<span class="chip">${esc(W.cat)}</span><p dir="auto">${esc(W.clue)}</p>${HM.hint || over ? `<p class="hm-hint">💡 ${esc(W.hint)}</p>` : hintBtn}`;
+      game = `<div class="hm-top"><span class="pill" style="--c:#5CB1D6">${HM_MODES[HM.mode][0]} ${HM_MODES[HM.mode][1]}</span><span class="pill" style="--c:#4C97FF">Round ${HM.round}</span><span class="pill" style="--c:${tierColor}">${tierName}</span>
           <span class="pill" style="--c:#9966FF">🔥 ${HM.wins} survived</span><span class="hm-lives" title="${HM_MAX - HM.misses} misses left">${lives}</span></div>
-        <div class="hm-main">${hmFigure(HM.misses)}
-          <div class="hm-clue"><span class="chip">${esc(W.cat)}</span><p dir="auto">${esc(W.clue)}</p>
-            ${HM.hint || over ? `<p class="hm-hint">💡 ${esc(W.hint)}</p>` : `<button class="btn sm ghost" data-act="hmHint" ${HM.misses >= HM_MAX - 1 ? 'disabled' : ''}>💡 Hint (costs a miss)</button>`}</div></div>
-        <div class="hm-word">${slots}</div>
+        <div class="hm-main">${hmFigure(HM.misses)}<div class="hm-clue">${clue}</div></div>
+        <div class="hm-word ${full ? 'full' : ''}">${hmSlots(t, over)}</div>
         ${over ? result : `<div class="kb">${kb}</div>`}`;
     }
-    const rows = boardEntries();
+    const mode = hmView; const B = BOARDS[mode];
+    const rows = boardEntries(mode);
     const myRank = p ? rows.findIndex((r) => r.id === p.id) : -1;
     const medal = (i) => ['🥇', '🥈', '🥉'][i] || `${i + 1}.`;
-    const del = (r) => (isTrainer() && SYNC.url ? `<button class="icon-btn danger" data-act="hmDel" data-id="${esc(r.id)}" data-name="${esc(r.name)}" title="Remove from the leaderboard">🗑</button>` : '');
+    const del = (r) => (isTrainer() && SYNC.url ? `<button class="icon-btn danger" data-act="hmDel" data-id="${esc(r.id)}" data-name="${esc(r.name)}" title="Remove from this leaderboard">🗑</button>` : '');
     const list = rows.slice(0, 10).map((r, i) => `<li class="${p && r.id === p.id ? 'me' : ''}"><span class="hm-rank">${medal(i)}</span><span class="tr-av">${esc(r.avatar || '🙂')}</span><span class="hm-name" dir="auto">${esc(r.name)}</span><b>${r.best}</b>${del(r)}</li>`).join('');
-    const board = `<h2>🏆 Leaderboard</h2><p class="muted small">Most rounds survived in one run${SYNC.url ? ', by everyone who plays' : ' (players on this computer)'}.</p>
-      ${BOARD.err ? `<p class="err small">${esc(BOARD.err)}</p>` : ''}
-      ${SYNC.url && !BOARD.list && BOARD.loading ? '<p class="muted">⏳ Loading…</p>' : list ? `<ol class="hm-board-list">${list}</ol>` : '<p class="muted">No scores yet. Be the first!</p>'}
+    const tabs = `<div class="hm-tabs">${Object.entries(HM_MODES).map(([k, [ico, name]]) => `<button class="hm-tab ${k === mode ? 'on' : ''}" data-act="hmView" data-v="${k}">${ico} ${name}</button>`).join('')}</div>`;
+    const board = `<h2>🏆 Leaderboard</h2>${tabs}<p class="muted small">Most rounds survived in one run${SYNC.url ? ', by everyone who plays' : ' (players on this computer)'}.</p>
+      ${B.err ? `<p class="err small">${esc(B.err)}</p>` : ''}
+      ${SYNC.url && !B.list && B.loading ? '<p class="muted">⏳ Loading…</p>' : list ? `<ol class="hm-board-list">${list}</ol>` : '<p class="muted">No scores yet. Be the first!</p>'}
       ${myRank >= 10 ? `<p class="small">You: <b>#${myRank + 1}</b> with ${rows[myRank].best}</p>` : ''}
-      ${SYNC.url ? `<button class="btn sm ghost" data-act="hmBoard" ${BOARD.loading ? 'disabled' : ''}>↻ Refresh</button>` : ''}`;
+      ${SYNC.url ? `<button class="btn sm ghost" data-act="hmBoard" ${B.loading ? 'disabled' : ''}>↻ Refresh</button>` : ''}`;
     app.innerHTML = `<div class="hm-page">
       <div class="g-head">${MASCOT}<div><h1>🪢 Protocol Hangman</h1><p class="lead">Guess the protocol before the stick figure is complete. How many rounds can you survive?</p></div></div>
       <div class="hm-grid"><section class="hm-game" data-hangman>${game}</section><aside class="hm-board">${board}</aside></div></div>`;
@@ -2095,20 +2144,23 @@
       }
       case 'progExport': exportProgress(); toast('⬇ Progress file downloaded'); break;
       case 'trRefresh': trainerLoad(); break;
-      case 'hmStart': hmStart(); break;
+      case 'hmStart': hmStart(el.dataset.v); break;
+      case 'hmMenu': HM = null; rerender(); break;
+      case 'hmView': hmView = el.dataset.v; loadBoard(hmView); rerender(); break;
       case 'hmNext': hmNext(); break;
       case 'hmKey': el.blur(); hmGuess(el.dataset.key); break;
       case 'hmHint': hmUseHint(); break;
-      case 'hmBoard': loadBoard(true); break;
+      case 'hmBoard': loadBoard(hmView, true); break;
       case 'hmRename': {
         const g = hmGuest(); const name = prompt('Your name for the leaderboard:', g ? g.name : '');
-        if (name && name.trim()) { hmSetGuest(name.trim().slice(0, 30)); hmSubmit().then(() => loadBoard(true)); rerender(); }
+        if (name && name.trim()) { hmSetGuest(name.trim().slice(0, 30)); Object.keys(HM_MODES).forEach((m) => hmSubmit(m).then(() => loadBoard(m, true))); rerender(); }
         break;
       }
       case 'hmDel': {
-        if (!confirm(`Remove “${el.dataset.name}” from the Hangman leaderboard?`)) break;
-        api({ action: 'hm_delete', password: trainerPw, id: el.dataset.id })
-          .then(() => { if (BOARD.list) BOARD.list = BOARD.list.filter((r) => r.id !== el.dataset.id); toast('🗑 Removed from the leaderboard'); rerender(); })
+        const mode = hmView;
+        if (!confirm(`Remove “${el.dataset.name}” from the ${HM_MODES[mode][1]} leaderboard?`)) break;
+        api({ action: 'hm_delete', mode, password: trainerPw, id: el.dataset.id })
+          .then(() => { const B = BOARDS[mode]; if (B.list) B.list = B.list.filter((r) => r.id !== el.dataset.id); toast('🗑 Removed from the leaderboard'); rerender(); })
           .catch((e) => toast('❌ ' + (TR_ERR[e.message] || `Couldn't remove it (${e.message}).`), 3500));
         break;
       }
@@ -2124,7 +2176,7 @@
   app.addEventListener('submit', (e) => {
     if (e.target.id === 'hmNameForm') {
       e.preventDefault(); const name = $('#hmName').value.trim().slice(0, 30); if (!name) return;
-      hmSetGuest(name); hmStart(); return;
+      hmSetGuest(name); rerender(); return;
     }
     if (e.target.id === 'trainerForm') {
       e.preventDefault();
