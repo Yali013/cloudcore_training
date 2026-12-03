@@ -1605,6 +1605,12 @@
     const mode = HM.mode; BOARDS[mode].at = 0;
     hmSubmit(mode).then(() => loadBoard(mode, true)); // save right away, then refresh the leaderboard
   }
+  // End the run on purpose: the rounds survived so far count, just like losing.
+  function hmQuit() {
+    if (!HM || HM.state === 'lost') return;
+    if (HM.state === 'play' && !confirm(`End this run? You'll keep ${HM.wins} round${HM.wins === 1 ? '' : 's'} survived.`)) return;
+    HM.quit = HM.state; hmLose(); rerender(); // remember whether the last word was solved
+  }
   function hmNext() { if (HM && HM.state === 'won') { hmNewRound(); rerender(); } else if (!HM || HM.state === 'lost') hmStart(HM ? HM.mode : hmView); }
   function loadBoard(mode, force) {
     const B = BOARDS[mode];
@@ -1683,16 +1689,16 @@
       const answer = `<b>${esc(W.w)}</b> = ${esc(W.name)}`;
       const result = HM.state === 'won'
         ? `<div class="hm-result ok">✔ ${answer}<p>Round ${HM.round} survived! ${HM.newBest ? '🏆 New personal best!' : ''}</p>
-            <button class="btn big" style="--c:#59C059" data-act="hmNext">Next round →</button></div>`
+            <button class="btn big" style="--c:#59C059" data-act="hmNext">Next round →</button> <button class="btn ghost" data-act="hmQuit">🏳️ End run here</button></div>`
         : HM.state === 'lost'
-          ? `<div class="hm-result bad">💀 It was ${answer}<p>Run over: you survived <b>${HM.wins}</b> round${HM.wins === 1 ? '' : 's'}.${HM.newBest ? ' 🏆 New personal best!' : ` Your best is ${hmMine(HM.mode).best}.`}</p>
+          ? `<div class="hm-result bad">${HM.quit === 'won' ? '🏳️ Run ended. Last word:' : HM.quit ? '🏳️ Run ended. The word was' : '💀 It was'} ${answer}<p>Run over: you survived <b>${HM.wins}</b> round${HM.wins === 1 ? '' : 's'}.${HM.newBest ? ' 🏆 New personal best!' : ` Your best is ${hmMine(HM.mode).best}.`}</p>
               <button class="btn big" style="--c:#4C97FF" data-act="hmStart" data-v="${HM.mode}">↻ Play again</button> <button class="btn ghost" data-act="hmMenu">Change mode</button>${who}</div>` : '';
       const hintBtn = `<button class="btn sm ghost" data-act="hmHint" ${HM.misses >= HM_MAX - 1 ? 'disabled' : ''}>💡 ${full ? 'Reveal a letter' : 'Hint'} (costs a miss)</button>`;
       const clue = full
         ? `<span class="chip">${esc(W.cat)}</span>${over ? `<p dir="auto">${esc(W.clue)}</p>` : '<p class="muted">No clue in this mode: just the letter slots. Good luck!</p>'}${HM.hint || over ? '' : hintBtn}`
         : `<span class="chip">${esc(W.cat)}</span><p dir="auto">${esc(W.clue)}</p>${HM.hint || over ? `<p class="hm-hint">💡 ${esc(W.hint)}</p>` : hintBtn}`;
       game = `<div class="hm-top"><span class="pill" style="--c:#5CB1D6">${HM_MODES[HM.mode][0]} ${HM_MODES[HM.mode][1]}</span><span class="pill" style="--c:#4C97FF">Round ${HM.round}</span><span class="pill" style="--c:${tierColor}">${tierName}</span>
-          <span class="pill" style="--c:#9966FF">🔥 ${HM.wins} survived</span><span class="hm-lives" title="${HM_MAX - HM.misses} misses left">${lives}</span></div>
+          <span class="pill" style="--c:#9966FF">🔥 ${HM.wins} survived</span><span class="hm-lives" title="${HM_MAX - HM.misses} misses left">${lives}</span>${over ? '' : '<button class="btn sm ghost hm-quit" data-act="hmQuit" title="Stop now and keep the rounds you survived">🏳️ End run</button>'}</div>
         <div class="hm-main">${hmFigure(HM.misses)}<div class="hm-clue">${clue}</div></div>
         <div class="hm-word ${full ? 'full' : ''}">${hmSlots(t, over)}</div>
         ${over ? result : `<div class="kb">${kb}</div>`}`;
@@ -2230,6 +2236,7 @@
       case 'hmMenu': HM = null; rerender(); break;
       case 'hmView': hmView = el.dataset.v; loadBoard(hmView); rerender(); break;
       case 'hmNext': hmNext(); break;
+      case 'hmQuit': hmQuit(); break;
       case 'hmKey': el.blur(); hmGuess(el.dataset.key); break;
       case 'hmHint': hmUseHint(); break;
       case 'hmBoard': loadBoard(hmView, true); break;
