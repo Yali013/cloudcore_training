@@ -234,7 +234,7 @@
   try { trainerPw = (JSON.parse(sessionStorage.getItem(TRAINER) || 'null') || {}).pw || null; } catch (e) { /* storage unavailable */ }
   const isTrainer = () => !!trainerPw;
   const canEdit = () => isTrainer() || !SYNC.url; // without a sheet there's nothing to check the password against
-  const TR = { data: null, loading: false, err: '', sort: 'last', dir: -1, prog: {} }; // prog: id -> {loading, err, p}
+  const TR = { data: null, loading: false, err: '', sort: 'last', dir: -1, prog: {}, draft: {}, saving: null, filter: 'all' }; // prog: id -> {loading, err, p}; draft: answer row -> {grade, comments}
   const TR_ERR = {
     'wrong password': '❌ Wrong trainer password.',
     'no trainer password': 'The sheet has no trainer password yet. In Apps Script: ⚙️ Project Settings → Script properties → add TRAINER_PASSWORD.',
@@ -243,6 +243,25 @@
     'no id': 'The sheet is running an older script. Paste the new sync/Code.gs into Apps Script and redeploy (Manage deployments → Edit → New version).',
   };
   const trainerFetch = (pw) => api({ action: 'list', password: pw });
+  // ---------- test grades (given by trainers in the dashboard, shown to trainees on their test) ----------
+  const GRADES = { id: null, list: [], loading: false };
+  const gradeKind = (g) => (/^✅/.test(g) ? 'yes' : /^❌/.test(g) ? 'no' : /^💬/.test(g) ? 'comments' : '');
+  const GRADE_UI = { yes: ['✅', 'Yes', 'Passed'], no: ['❌', 'No', 'Not passed yet'], comments: ['💬', 'Yes, with comments', 'Passed, with comments'] };
+  const chLabel = (ch) => `${ch.num}. ${ch.title}`; // how the sheet names a chapter test
+  function loadGrades(force) {
+    const p = me(); if (!SYNC.url || !p || GRADES.loading || (!force && GRADES.id === p.id)) return;
+    GRADES.loading = true; const id = p.id;
+    api({ action: 'grades', id }).then((d) => { GRADES.id = id; GRADES.list = d.grades || []; })
+      .catch(() => { GRADES.id = id; GRADES.list = []; })
+      .finally(() => { GRADES.loading = false; if (me() && me().id === id && app.querySelector('.wt, .lockbox, .progress-page')) rerender(); });
+  }
+  const gradeFor = (ch) => (GRADES.id === (me() || {}).id ? GRADES.list.find((g) => String(g.chapter) === chLabel(ch)) : null);
+  function gradeBanner(ch) {
+    const g = gradeFor(ch); if (!g) return '';
+    const k = gradeKind(String(g.grade)); const ui = GRADE_UI[k]; if (!ui) return '';
+    return `<div class="grade-banner g-${k}"><b>🧑‍🏫 Your trainer's verdict: ${ui[0]} ${ui[2]}</b>${g.at ? ` <span class="muted small">${fmtDate(g.at)}</span>` : ''}
+      ${k === 'comments' && g.comments ? `<p class="grade-comments" dir="auto">${esc(String(g.comments))}</p>` : ''}</div>`;
+  }
   const trErr = (e) => TR_ERR[e.message] || `Couldn't reach the progress sheet (${e.message}). Check your connection and try again.`;
   const onTrainerPage = () => /^#\/trainer/.test(location.hash);
   function trainerProgress(id) {
@@ -252,7 +271,7 @@
       .finally(() => { e.loading = false; if (location.hash === '#/trainer/' + encodeURIComponent(id)) rerender(); });
   }
   function trainerLoad() {
-    TR.prog = {};
+    TR.prog = {}; TR.draft = {};
     TR.loading = true; TR.err = ''; if (onTrainerPage()) rerender();
     trainerFetch(trainerPw).then((d) => { TR.data = d; })
       .catch((e) => { TR.err = trErr(e); if (e.message === 'wrong password') trainerLogout(true); })
@@ -771,6 +790,7 @@
     return { total, done, submitted: W.submitted || null };
   }
   function writtenRun(ch) {
+    loadGrades();
     const W = wtState(ch); const c = wtCount(ch); const cid = esc(ch.id);
     let n = 0;
     const items = writtenOf(ch).map((it, i) => {
@@ -788,7 +808,7 @@
       <div class="wt-intro"><h2>📝 Written test: ${esc(ch.title)}</h2>
         <p>Answer in your own words, and explain the process behind each answer, not just the definition. Your answers are <b>saved automatically</b> for your trainee profile in this browser.</p>
         <div class="row between"><span class="pill" id="wtCount">✍️ ${c.done}/${c.total} answered</span>
-          ${c.submitted ? `<span class="done-badge">✔ Submitted ${fmtDate(c.submitted)}</span>` : ''}</div></div>
+          ${c.submitted ? `<span class="done-badge">✔ Submitted ${fmtDate(c.submitted)}</span>` : ''}</div>${gradeBanner(ch)}</div>
       ${items}
       <div class="wt-foot">
         <p class="hint">When you're done, submit the test and send your answers to your trainer (download them, or export your progress from 📈 My progress).</p>
@@ -825,7 +845,8 @@
       <button class="btn" style="--c:#59C059" data-act="wqAdd">+ Add written question</button>`;
   }
   function lockScreen(ch) {
-    return `<div class="placeholder lockbox"><div class="trophy">🔒</div><h2>The ${esc(ch.title)} test is locked</h2>
+    loadGrades();
+    return `<div class="placeholder lockbox"><div class="trophy">🔒</div><h2>The ${esc(ch.title)} test is locked</h2>${gradeBanner(ch)}
       <p>Ask your trainer for the password to start the test.${editMode ? '<br>Trainers: unlock to view and edit the test questions.' : ''}</p>
       <form class="lock-form" id="unlockForm" autocomplete="off"><input type="password" id="testPw" class="search" placeholder="Test password" aria-label="Test password" autocomplete="off">
       <button class="btn" style="--c:#59C059" type="submit">🔓 Unlock</button></form><p class="err" id="pwErr"></p>
@@ -1743,7 +1764,8 @@
     const col = TR_COLS.find((c) => c.k === TR.sort) || TR_COLS[1];
     const sorted = list.slice().sort((a, b) => { const x = col.v(a); const y = col.v(b); return (x < y ? -1 : x > y ? 1 : 0) * TR.dir; });
     const answers = TR.data.answers || [];
-    const toReview = answers.filter((a) => /^Submitted/.test(String(a.Status || ''))).length;
+    const toGrade = (a) => /^Submitted/.test(String(a.Status || '')) && !gradeKind(String(a.Grade || ''));
+    const toReview = answers.filter(toGrade).length;
     const active = list.filter((r) => daysSince(r['Last update']) <= 7).length;
     const avg = list.length ? Math.round(list.reduce((n, r) => n + Number(r['Overall %'] || 0), 0) / list.length * 100) : 0;
     const cell = (v) => esc(String(v == null || v === '' ? '—' : v));
@@ -1755,7 +1777,7 @@
         <td class="${d > 7 ? 'tr-stale' : d > 3 ? 'tr-warn' : ''}" title="${esc(r['Last update'] ? new Date(r['Last update']).toLocaleString() : '')}">${ago(r['Last update'])}</td>
         <td class="p-bar" style="--c:#4C97FF"><div class="bar"><i style="width:${pct}%"></i></div><b>${pct}%</b></td>
         <td>${cell(r.XP)}</td><td>${cell(r['Terms learned'])}</td><td>${cell(r['Quizzes passed'])}</td><td>${cell(r['Mini-games'])}</td><td>${cell(r['Labs done'])}</td>
-        <td>${trTests(r) ? `📝 ${trTests(r)}` : '—'}</td></tr>`;
+        <td>${trTests(r) ? `📝 ${trTests(r)}` : '—'}${(() => { const n = answers.filter((a) => String(a['Trainee ID']) === String(r['Trainee ID']) && toGrade(a)).length; return n ? ` <span class="chip grade-chip g-todo">⏳ ${n} to grade</span>` : ''; })()}</td></tr>`;
     }).join('');
     const th = TR_COLS.map((c) => `<th><button class="th-sort ${c.k === TR.sort ? 'on' : ''}" data-act="trSort" data-k="${c.k}">${c.h}${c.k === TR.sort ? (TR.dir > 0 ? ' ▲' : ' ▼') : ''}</button></th>`).join('');
     app.innerHTML = `<div class="trainer-page">${head}
@@ -1764,63 +1786,89 @@
         <div class="stat" style="--c:#59C059"><b>${active}</b><span>active this week</span></div>
         <div class="stat" style="--c:#FFAB19"><b>${avg}%</b><span>average progress</span></div>
         <div class="stat" style="--c:#9966FF"><b>${answers.length}</b><span>tests started</span></div>
-        <div class="stat" style="--c:#FF6680"><b>${toReview}</b><span>tests submitted</span></div>
+        <div class="stat" style="--c:#FF6680"><b>${toReview}</b><span>tests to grade</span></div>
       </div>
       ${list.length ? `<div class="row tr-tools"><input class="search" id="trSearch" placeholder="🔎 Filter by name…" autocomplete="off"><span class="muted small">Click a trainee for their chapters and test answers.</span></div>
       <div class="p-table-wrap"><table class="p-table tr-table"><thead><tr>${th}</tr></thead><tbody>${rows}</tbody></table></div>`
         : '<div class="empty">No trainees yet. They appear here as soon as they make progress on the site.</div>'}</div>`;
   }
-  // Everything one trainee completed, item by item, built from their full saved progress.
-  function trainerBreakdown(prog) {
+  // Everything one trainee did and didn't do, item by item, built from their full saved progress.
+  // f: 'all' | 'done' | 'todo' filters every list.
+  function trainerBreakdown(prog, f = 'all') {
     const saved = P; P = prog; // the progress helpers read P
     try {
+      const show = (done) => f === 'all' || (f === 'done') === !!done;
       const yes = '<span class="tb-yes" title="Done">✔</span>'; const no = '<span class="tb-no" title="Not yet">○</span>';
-      return course.chapters.map((ch) => {
+      const left = { terms: 0, quizzes: [], games: [], labs: [], tests: [] }; let complete = 0;
+      const chapters = course.chapters.map((ch) => {
         const pct = chapterPct(ch);
+        if (pct === 100) complete++;
         let terms = 0; let termsAll = 0; let qPass = 0; let qAll = 0;
         const secs = (ch.sections || []).map((sec, si) => {
           const learned = sec.terms.map((_, ti) => !!P.flip[`${ch.id}|${si}|${ti}`]);
-          const n = learned.filter(Boolean).length; terms += n; termsAll += sec.terms.length;
-          const hasQ = (sec.quiz || []).length; const best = P.quiz[`${ch.id}|${si}`];
-          if (hasQ) { qAll++; if ((best || 0) >= 60) qPass++; }
+          const n = learned.filter(Boolean).length; terms += n; termsAll += sec.terms.length; left.terms += sec.terms.length - n;
+          const hasQ = (sec.quiz || []).length; const best = P.quiz[`${ch.id}|${si}`]; const passed = (best || 0) >= 60;
+          if (hasQ) { qAll++; if (passed) qPass++; else left.quizzes.push(`${ch.num}. ${sec.title}`); }
           const quiz = !hasQ ? '<span class="muted">no quiz</span>'
-            : best == null ? '<span class="muted">quiz not taken</span>'
-              : `${best >= 60 ? '✅' : '❌'} quiz best <b>${best}%</b>${P.quizFailed[`${ch.id}|${si}`] ? ' <span class="tb-flag">last try failed</span>' : ''}`;
-          const chips = sec.terms.map((t, ti) => `<span class="tb-term ${learned[ti] ? 'on' : ''}" dir="auto">${learned[ti] ? '✔ ' : ''}${esc(t.t || t.term || '')}</span>`).join('');
-          return `<div class="tb-sec"><div class="tb-sec-head"><b dir="auto">${esc(sec.title || `Section ${si + 1}`)}</b>
+            : best == null ? `${no} <span class="muted">quiz not taken</span>`
+              : `${passed ? '✅' : '❌'} quiz best <b>${best}%</b>${P.quizFailed[`${ch.id}|${si}`] ? ' <span class="tb-flag">last try failed</span>' : ''}`;
+          const secDone = n === sec.terms.length && (!hasQ || passed);
+          const quizShown = hasQ && show(passed);
+          const chips = sec.terms.map((t, ti) => (show(learned[ti]) ? `<span class="tb-term ${learned[ti] ? 'on' : ''}" dir="auto">${learned[ti] ? '✔ ' : '○ '}${esc(t.t || t.term || '')}</span>` : '')).join('');
+          if (f !== 'all' && !chips && !quizShown) return '';
+          const label = f === 'todo' ? 'Terms not learned yet' : f === 'done' ? 'Terms learned' : 'Show terms';
+          return `<div class="tb-sec"><div class="tb-sec-head"><b dir="auto">${secDone ? yes : no} ${esc(sec.title || `Section ${si + 1}`)}</b>
             <span>📖 ${n}/${sec.terms.length} terms</span><span>${quiz}</span></div>
-            ${sec.terms.length ? `<details class="tb-terms"><summary>Show terms</summary><div class="tb-chips">${chips}</div></details>` : ''}</div>`;
+            ${chips ? `<details class="tb-terms" ${f !== 'all' ? 'open' : ''}><summary>${label}</summary><div class="tb-chips">${chips}</div></details>` : ''}</div>`;
         }).join('');
         const games = (ch.activities || []).map((a, ai) => {
-          const key = `${ch.id}|act|${ai}`; const T = GAME_TYPES[a.type] || ['🎮', a.type];
+          const key = `${ch.id}|act|${ai}`; const T = GAME_TYPES[a.type] || ['🎮', a.type]; const done = !!P.act[key];
+          if (!done) left.games.push(`${ch.num}. ${a.title}`);
+          if (!show(done)) return '';
           const extra = a.type === 'blitz' && (P.blitz || {})[key] ? ` <span class="muted">best ${P.blitz[key]}</span>`
             : a.type === 'wordguess' && (P.wg[key] || []).length ? ` <span class="muted">${P.wg[key].length}/${(a.words || []).length} words</span>` : '';
-          return `<li>${P.act[key] ? yes : no} ${T[0]} <span dir="auto">${esc(a.title)}</span>${extra}</li>`;
+          return `<li>${done ? yes : no} ${T[0]} <span dir="auto">${esc(a.title)}</span>${extra}</li>`;
         }).join('');
         const labs = (ch.labs || []).map((lab, li) => {
-          const key = `${ch.id}|${li}`; let sub = '';
-          if (lab.kind === 'interactive') sub = (lab.activities || []).map((a, ai) => `<li>${P.act[`${ch.id}|lab${li}|${ai}`] ? yes : no} <span dir="auto">${esc(a.title)}</span></li>`).join('');
-          else if (lab.kind !== 'external') sub = (lab.steps || []).map((st, k) => `<li>${P.checks[`${key}|${k}`] ? yes : no} <span dir="auto">${fmt(st)}</span></li>`).join('');
-          const cnt = lab.kind === 'interactive' ? `${(lab.activities || []).filter((_, ai) => P.act[`${ch.id}|lab${li}|${ai}`]).length}/${(lab.activities || []).length} missions`
-            : lab.kind === 'external' ? 'outside lab' : `${(lab.steps || []).filter((_, k) => P.checks[`${key}|${k}`]).length}/${(lab.steps || []).length} steps`;
-          return `<li>${P.lab[key] ? yes : no} <b dir="auto">${esc(lab.title)}</b> <span class="muted">${cnt}</span>${sub ? `<details class="tb-terms"><summary>Show steps</summary><ul class="tb-list">${sub}</ul></details>` : ''}</li>`;
+          const key = `${ch.id}|${li}`; const done = !!P.lab[key];
+          if (!done) left.labs.push(`${ch.num}. ${lab.title}`);
+          let items = [];
+          if (lab.kind === 'interactive') items = (lab.activities || []).map((a, ai) => [!!P.act[`${ch.id}|lab${li}|${ai}`], esc(a.title)]);
+          else if (lab.kind !== 'external') items = (lab.steps || []).map((st, k) => [!!P.checks[`${key}|${k}`], fmt(st)]);
+          const sub = items.filter(([d]) => show(d)).map(([d, txt]) => `<li>${d ? yes : no} <span dir="auto">${txt}</span></li>`).join('');
+          if (!show(done) && !sub) return '';
+          const cnt = lab.kind === 'external' ? 'outside lab' : `${items.filter(([d]) => d).length}/${items.length} ${lab.kind === 'interactive' ? 'missions' : 'steps'}`;
+          const what = f === 'todo' ? 'Steps not done yet' : f === 'done' ? 'Steps done' : 'Show steps';
+          return `<li>${done ? yes : no} <b dir="auto">${esc(lab.title)}</b> <span class="muted">${cnt}</span>${sub ? `<details class="tb-terms" ${f !== 'all' ? 'open' : ''}><summary>${what}</summary><ul class="tb-list">${sub}</ul></details>` : ''}</li>`;
         }).join('');
         let test = '';
         if (ch.test) {
-          const wc = wtCount(ch); const mcq = hasTestQs(ch) ? (P.test[ch.id] != null ? `${P.test[ch.id] >= 70 ? '✅' : '❌'} multiple choice <b>${P.test[ch.id]}%</b>` : '<span class="muted">multiple choice not taken</span>') : '';
-          const wr = (writtenOf(ch).length || ch.test.locked) ? (wc.submitted ? `📝 written test submitted ${fmtDate(wc.submitted)} (${wc.done}${wc.total ? '/' + wc.total : ''} answered)` : wc.done ? `✍️ written test in progress: ${wc.done}${wc.total ? '/' + wc.total : ''} answered` : '<span class="muted">written test not started</span>') : '';
-          test = [wr, mcq].filter(Boolean).join(' · ') || '<span class="muted">test pending</span>';
+          const wc = wtCount(ch); const hasW = writtenOf(ch).length || ch.test.locked;
+          const testDone = (!hasW || !!wc.submitted) && (!hasTestQs(ch) || (P.test[ch.id] || 0) >= 70);
+          if (!testDone) left.tests.push(`${ch.num}. ${ch.title}`);
+          if (show(testDone)) {
+            const mcq = hasTestQs(ch) ? (P.test[ch.id] != null ? `${P.test[ch.id] >= 70 ? '✅' : '❌'} multiple choice <b>${P.test[ch.id]}%</b>` : `${no} <span class="muted">multiple choice not taken</span>`) : '';
+            const wr = hasW ? (wc.submitted ? `${yes} written test submitted ${fmtDate(wc.submitted)} (${wc.done}${wc.total ? '/' + wc.total : ''} answered)` : wc.done ? `${no} written test in progress: ${wc.done}${wc.total ? '/' + wc.total : ''} answered` : `${no} <span class="muted">written test not started</span>`) : '';
+            test = [wr, mcq].filter(Boolean).join(' · ') || '<span class="muted">test pending</span>';
+          }
         }
-        return `<details class="tb-ch" style="--c:${esc(ch.color)}"><summary><span class="tb-ch-title">${esc(ch.icon)} ${ch.num}. ${esc(ch.title)}</span>
+        const body = `${secs ? `<h4>📖 Terms & quizzes</h4>${secs}` : ''}${games ? `<h4>🎮 Mini-games</h4><ul class="tb-list">${games}</ul>` : ''}${labs ? `<h4>🧪 Labs</h4><ul class="tb-list">${labs}</ul>` : ''}${test ? `<h4>🏆 Test</h4><p>${test}</p>` : ''}`;
+        if (f !== 'all' && !body) return ''; // nothing to list for this filter (e.g. a finished chapter under "Not done")
+        return `<details class="tb-ch" style="--c:${esc(ch.color)}" ${f !== 'all' ? 'open' : ''}><summary><span class="tb-ch-title">${pct === 100 ? '⭐' : esc(ch.icon)} ${ch.num}. ${esc(ch.title)}</span>
           <span class="tb-ch-bar"><span class="bar"><i style="width:${pct}%"></i></span><b>${pct}%</b></span>
           <span class="muted small">📖 ${terms}/${termsAll} · ❓ ${qPass}/${qAll} · 🎮 ${(ch.activities || []).filter((_, ai) => P.act[`${ch.id}|act|${ai}`]).length}/${(ch.activities || []).length} · 🧪 ${(ch.labs || []).filter((_, li) => P.lab[`${ch.id}|${li}`]).length}/${(ch.labs || []).length}</span></summary>
-          <div class="tb-body">
-            ${secs ? `<h4>📖 Terms & quizzes</h4>${secs}` : ''}
-            ${games ? `<h4>🎮 Mini-games</h4><ul class="tb-list">${games}</ul>` : ''}
-            ${labs ? `<h4>🧪 Labs</h4><ul class="tb-list">${labs}</ul>` : ''}
-            ${test ? `<h4>🏆 Test</h4><p>${test}</p>` : ''}
-          </div></details>`;
+          <div class="tb-body">${body}</div></details>`;
       }).join('');
+      const list = (arr) => (arr.length ? `<details class="tb-terms"><summary>${arr.length} left</summary><ul class="tb-list tb-left">${arr.map((x) => `<li>${no} <span dir="auto">${esc(x)}</span></li>`).join('')}</ul></details>` : `${yes} all done`);
+      const summary = `<div class="tb-summary"><h4>📋 Still to do</h4>
+        <div class="tb-sum-grid">
+          <div><b>📖 Terms</b>${left.terms ? `<span>${left.terms} not learned yet</span>` : `<span>${yes} all learned</span>`}</div>
+          <div><b>❓ Quizzes not passed</b>${list(left.quizzes)}</div>
+          <div><b>🎮 Mini-games</b>${list(left.games)}</div>
+          <div><b>🧪 Labs</b>${list(left.labs)}</div>
+          <div><b>🏆 Tests</b>${list(left.tests)}</div>
+        </div><p class="muted small">⭐ ${complete} of ${course.chapters.length} chapters fully complete.</p></div>`;
+      return summary + (chapters || `<p class="muted">${f === 'done' ? 'Nothing finished yet.' : 'Nothing left: everything is done! 🎉'}</p>`);
     } finally { P = saved; }
   }
   function trainerDetail(r) {
@@ -1835,11 +1883,24 @@
     }).join('');
     const extra = Object.keys(r).filter((k) => !T_STD.includes(k) && r[k] !== '' && r[k] != null)
       .map((k) => `<div><span class="muted small">${esc(k)}</span><b>${esc(String(r[k]))}</b></div>`).join('');
-    const ans = (TR.data.answers || []).filter((a) => String(a['Trainee ID']) === String(r['Trainee ID'])).map((a) => {
+    const all = TR.data.answers || [];
+    const ans = all.map((a, ai) => ({ a, ai })).filter(({ a }) => String(a['Trainee ID']) === String(r['Trainee ID'])).map(({ a, ai }) => {
       const sub = /^Submitted/.test(String(a.Status || ''));
-      return `<details class="tr-ans" ${sub ? 'open' : ''}><summary><b>${esc(String(a.Chapter || ''))}</b>
-        <span class="chip ${sub ? 'ok' : ''}">${sub ? '✅ ' : '✍️ '}${esc(String(a.Status || ''))}</span><span class="muted small">${esc(String(a.Answered || ''))} answered · updated ${ago(a['Last update'])}</span></summary>
-        <pre class="tr-pre" dir="auto">${esc(String(a['Questions & answers'] || ''))}</pre></details>`;
+      const gk = gradeKind(String(a.Grade || ''));
+      const dr = TR.draft[ai] || (TR.draft[ai] = { grade: gk, comments: String(a['Trainer comments'] || '') });
+      const changedAfter = gk && a['Graded on'] && a['Last update'] && new Date(a['Last update']) > new Date(a['Graded on']);
+      const pick = Object.entries(GRADE_UI).map(([k, [ico, label]]) => `<button type="button" class="grade-pick g-${k} ${dr.grade === k ? 'on' : ''}" data-act="trGradePick" data-i="${ai}" data-v="${k}">${ico} ${label}</button>`).join('');
+      const dirty = dr.grade !== gk || (dr.grade === 'comments' && dr.comments !== String(a['Trainer comments'] || ''));
+      const form = `<div class="grade-box"><b>🧑‍🏫 Grade this test</b><div class="grade-picks">${pick}</div>
+        ${dr.grade === 'comments' ? `<textarea class="grade-c" data-grade-c="${ai}" rows="3" placeholder="Your comments for the trainee…" dir="auto">${esc(dr.comments)}</textarea>` : ''}
+        <div class="row end">${gk ? `<span class="muted small">Graded ${ago(a['Graded on'])}</span><button class="btn sm ghost" data-act="trGradeClear" data-i="${ai}">Clear grade</button>` : ''}
+          <button class="btn sm" style="--c:#59C059" data-act="trGradeSave" data-i="${ai}" ${!dr.grade || !dirty || TR.saving === ai ? 'disabled' : ''}>${TR.saving === ai ? '⏳ Saving…' : gk ? 'Update grade' : 'Save grade'}</button></div></div>`;
+      return `<details class="tr-ans" ${sub && !gk ? 'open' : ''}><summary><b>${esc(String(a.Chapter || ''))}</b>
+        <span class="chip ${sub ? 'ok' : ''}">${sub ? '✅ ' : '✍️ '}${esc(String(a.Status || ''))}</span>
+        ${gk ? `<span class="chip grade-chip g-${gk}">${GRADE_UI[gk][0]} ${GRADE_UI[gk][1]}</span>` : sub ? '<span class="chip grade-chip g-todo">⏳ To grade</span>' : ''}
+        ${changedAfter ? '<span class="tb-flag">changed after grading</span>' : ''}
+        <span class="muted small">${esc(String(a.Answered || ''))} answered · updated ${ago(a['Last update'])}</span></summary>
+        <pre class="tr-pre" dir="auto">${esc(String(a['Questions & answers'] || ''))}</pre>${form}</details>`;
     }).join('');
     return `<div class="row between"><a href="#/trainer" class="btn sm ghost">← All trainees</a><button class="btn sm danger" data-act="trDel" data-id="${esc(String(r['Trainee ID']))}" data-name="${esc(String(r.Name || '?'))}">🗑 Remove trainee</button></div>
       <div class="p-head"><span class="who-av big">${esc(String(r.Avatar || '🙂'))}</span>
@@ -1854,14 +1915,15 @@
       ${extra ? `<div class="tr-extra">${extra}</div>` : ''}
       <div class="tr-cols"><section class="tr-box"><h2>📊 Chapters</h2>${chapters || '<p class="muted">No chapter data yet.</p>'}</section>
       <section class="tr-box"><h2>📝 Test answers</h2>${ans || '<p class="muted">No written test answers yet.</p>'}</section></div>
-      <section class="tr-box tr-exact"><div class="row between"><h2>🔍 Exactly what they completed</h2>${detail && detail.p ? '<span class="row"><button class="btn sm ghost" data-act="tbOpenAll">Expand all</button><button class="btn sm ghost" data-act="tbCloseAll">Collapse all</button></span>' : ''}</div>
-        <p class="muted small">✔ done · ○ not yet. Click a chapter for its terms, quizzes, mini-games, labs and test.</p>
-        ${!detail || detail.loading ? '<p class="muted">⏳ Loading their saved progress…</p>' : detail.err ? `<p class="err">${esc(detail.err)}</p>` : detail.missing ? '<p class="muted">No detailed progress saved yet. It appears after their next visit.</p>' : trainerBreakdown(detail.p)}
+      <section class="tr-box tr-exact"><div class="row between"><h2>🔍 Done and not done</h2>${detail && detail.p ? '<span class="row"><button class="btn sm ghost" data-act="tbOpenAll">Expand all</button><button class="btn sm ghost" data-act="tbCloseAll">Collapse all</button></span>' : ''}</div>
+        <div class="row between"><p class="muted small">✔ done · ○ not yet. Click a chapter for its terms, quizzes, mini-games, labs and test.</p>
+          <span class="hm-tabs tb-filter">${[['all', 'Everything'], ['todo', '○ Not done'], ['done', '✔ Done']].map(([k, l]) => `<button class="hm-tab ${TR.filter === k ? 'on' : ''}" data-act="tbFilter" data-v="${k}">${l}</button>`).join('')}</span></div>
+        ${!detail || detail.loading ? '<p class="muted">⏳ Loading their saved progress…</p>' : detail.err ? `<p class="err">${esc(detail.err)}</p>` : detail.missing ? '<p class="muted">No detailed progress saved yet. It appears after their next visit.</p>' : trainerBreakdown(detail.p, TR.filter)}
       </section>`;
   }
 
   function renderProgress() {
-    cur = null;
+    cur = null; loadGrades();
     const p = me(); const li = levelInfo();
     let tAll = 0; let tDone = 0; let qAll = 0; let qDone = 0; let lAll = 0; let lDone = 0; let gAll = 0; let gDone = 0;
     const rows = course.chapters.map((ch) => {
@@ -1874,7 +1936,8 @@
       tAll += terms; tDone += learned; qAll += qs.length; qDone += qPassed; lAll += labs.length; lDone += labsDone; gAll += games.length; gDone += gamesDone;
       const wc = writtenOf(ch).length || (ch.test && ch.test.locked) ? wtCount(ch) : null;
       const mcq = !hasTestQs(ch) ? '' : P.test[ch.id] != null ? `${P.test[ch.id] >= 70 ? '✅' : '❌'} ${P.test[ch.id]}%` : '<span class="muted">MCQ not taken</span>';
-      const wtxt = !wc ? '' : wc.submitted ? `📝 submitted ${fmtDate(wc.submitted)}` : wc.done ? `✍️ ${wc.done}${wc.total ? '/' + wc.total : ''} answered` : '<span class="muted">not started</span>';
+      const gr = gradeFor(ch); const gk = gr ? gradeKind(String(gr.grade)) : '';
+      const wtxt = !wc ? '' : wc.submitted ? `📝 submitted ${fmtDate(wc.submitted)}${gk ? ` · ${GRADE_UI[gk][0]} ${GRADE_UI[gk][2]}` : ''}` : wc.done ? `✍️ ${wc.done}${wc.total ? '/' + wc.total : ''} answered` : '<span class="muted">not started</span>';
       const test = !ch.test ? '—' : (!wc && !hasTestQs(ch)) ? '<span class="muted">pending</span>' : [wtxt, mcq].filter(Boolean).join(' · ');
       const pct = chapterPct(ch);
       return `<tr style="--c:${esc(ch.color)}">
@@ -2144,6 +2207,24 @@
       }
       case 'progExport': exportProgress(); toast('⬇ Progress file downloaded'); break;
       case 'trRefresh': trainerLoad(); break;
+      case 'trGradePick': { const d = TR.draft[el.dataset.i]; if (d) { d.grade = el.dataset.v; rerender(); const t = app.querySelector(`[data-grade-c="${el.dataset.i}"]`); if (t && d.grade === 'comments') t.focus(); } break; }
+      case 'trGradeSave': case 'trGradeClear': {
+        const i = Number(el.dataset.i); const a = TR.data.answers[i]; const d = TR.draft[i]; if (!a || !d) break;
+        const clear = act === 'trGradeClear';
+        if (!clear && d.grade === 'comments' && !d.comments.trim()) { toast('✍️ Write your comments first', 2200); break; }
+        if (clear && !confirm('Clear the grade for this test?')) break;
+        TR.saving = i; rerender();
+        api({ action: 'grade', password: trainerPw, id: String(a['Trainee ID']), chapter: String(a.Chapter), grade: clear ? 'clear' : d.grade, comments: d.comments })
+          .then((res) => {
+            const g = clear ? '' : { yes: '✅ Yes', no: '❌ No', comments: '💬 Yes, with comments' }[d.grade];
+            a.Grade = g; a['Trainer comments'] = !clear && d.grade === 'comments' ? d.comments.trim() : ''; a['Graded on'] = clear ? '' : res.at;
+            if (clear) d.grade = '';
+            toast(clear ? 'Grade cleared' : '✔ Grade saved. The trainee sees it on their test page.', 2600);
+          })
+          .catch((e) => toast('❌ ' + (TR_ERR[e.message] || (e.message === 'bad grade' || e.message === 'not found' ? "Couldn't save: the sheet's script may be out of date, or the test row was removed." : `Couldn't save the grade (${e.message}).`)), 4000))
+          .finally(() => { TR.saving = null; rerender(); });
+        break;
+      }
       case 'hmStart': hmStart(el.dataset.v); break;
       case 'hmMenu': HM = null; rerender(); break;
       case 'hmView': hmView = el.dataset.v; loadBoard(hmView); rerender(); break;
@@ -2164,6 +2245,7 @@
           .catch((e) => toast('❌ ' + (TR_ERR[e.message] || `Couldn't remove it (${e.message}).`), 3500));
         break;
       }
+      case 'tbFilter': TR.filter = el.dataset.v; rerender(); break;
       case 'tbOpenAll': case 'tbCloseAll': app.querySelectorAll('.tb-ch').forEach((d) => { d.open = act === 'tbOpenAll'; }); break;
       case 'trLock': trainerLogout(); location.hash = '#/'; break;
       case 'trSort': if (TR.sort === k) TR.dir = -TR.dir; else { TR.sort = k; TR.dir = k === 'name' ? 1 : -1; } rerender(); break;
@@ -2209,6 +2291,11 @@
   let wtTimer;
   app.addEventListener('input', (e) => {
     const t = e.target;
+    if (t.dataset.gradeC != null) {
+      const d = TR.draft[t.dataset.gradeC]; if (d) d.comments = t.value;
+      const b = app.querySelector(`[data-act="trGradeSave"][data-i="${t.dataset.gradeC}"]`); if (b) b.disabled = !t.value.trim();
+      return;
+    }
     if (t.id === 'trSearch') {
       const q = t.value.trim().toLowerCase();
       app.querySelectorAll('.tr-row').forEach((row) => { row.hidden = !!q && !row.dataset.name.includes(q); });
@@ -2471,5 +2558,5 @@
   try { const open = JSON.parse(sessionStorage.getItem(TESTS_OPEN) || 'null'); if (open && open.map) { applyUnlocked(open.map); vaultPw = open.pw || null; } } catch (e) { /* storage unavailable */ }
   if (SYNC.url) { const f = $('#footSave'); if (f) f.textContent = "Progress is saved to the team's progress sheet"; }
   renumber(); renderTopbar(); updateEditBar(); route();
-  if (me()) pullOrPush(me().id);
+  if (me()) { pullOrPush(me().id); loadGrades(); }
 })();

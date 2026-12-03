@@ -804,3 +804,27 @@ body.editing .stage { border-color: var(--warn-line); }
 .hm-tab { flex: 1; border: 2px solid var(--line); background: var(--card); color: var(--ink); border-radius: 12px; padding: 6px 8px; cursor: pointer; font-family: var(--head); font-weight: 600; font-size: .85rem; }
 .hm-tab.on { border-color: var(--blue); background: var(--info-bg); }
 @media (max-width: 520px) { .hm-word.full .hm-slot { width: 1.05rem; height: 1.7rem; font-size: .95rem; } .hm-word.full .hm-wordgrp { gap: 2px; } .hm-word.full { column-gap: 14px; } }
+
+/* ---------- test grading ---------- */
+.grade-box { margin-top: 10px; border: 2px dashed var(--line); border-radius: 14px; padding: 10px 12px; }
+.grade-picks { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.grade-pick { border: 2px solid var(--line); background: var(--card); color: var(--ink); border-radius: 12px; padding: 7px 12px; cursor: pointer; font-family: var(--head); font-weight: 600; }
+.grade-pick.on.g-yes { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok-ink); }
+.grade-pick.on.g-no { background: var(--bad-bg); border-color: var(--bad-line); color: var(--bad-ink); }
+.grade-pick.on.g-comments { background: var(--info-bg); border-color: var(--info-line); color: var(--info-ink); }
+.grade-c { width: 100%; border: 2px solid var(--line); border-radius: 10px; padding: 8px 10px; font: inherit; background: var(--card); color: var(--ink); margin-bottom: 8px; box-sizing: border-box; }
+.grade-chip.g-yes { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok-ink); }
+.grade-chip.g-no { background: var(--bad-bg); border-color: var(--bad-line); color: var(--bad-ink); }
+.grade-chip.g-comments { background: var(--info-bg); border-color: var(--info-line); color: var(--info-ink); }
+.grade-chip.g-todo { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn-ink); }
+.grade-banner { margin-top: 12px; border-radius: 14px; padding: 10px 14px; border: 2px solid var(--line); }
+.grade-banner.g-yes { background: var(--ok-bg); border-color: var(--ok-line); }
+.grade-banner.g-no { background: var(--bad-bg); border-color: var(--bad-line); }
+.grade-banner.g-comments { background: var(--info-bg); border-color: var(--info-line); }
+.grade-comments { white-space: pre-wrap; margin: 6px 0 0; }
+.tb-summary { border: 2px solid var(--line); border-radius: 14px; padding: 10px 14px; margin: 10px 0 14px; background: var(--soft); }
+.tb-summary h4 { margin: 0 0 8px; font-family: var(--head); }
+.tb-sum-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 16px; }
+.tb-sum-grid > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.tb-left { max-height: 220px; overflow: auto; }
+.tb-filter { margin: 0; flex: none; }

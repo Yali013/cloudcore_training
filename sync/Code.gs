@@ -31,6 +31,8 @@ const H_HEAD = ['Trainee ID', 'Name', 'Avatar', 'Best rounds', 'Best on', 'Runs 
 const T_HEAD = ['Trainee ID', 'Name', 'Avatar', 'Last update', 'Overall %', 'XP', 'Level', 'Terms learned',
   'Quizzes passed', 'Mini-games', 'Labs done', 'Tests submitted', 'Progress per chapter', 'Progress JSON'];
 const A_HEAD = ['Trainee ID', 'Name', 'Chapter', 'Status', 'Answered', 'Last update', 'Questions & answers'];
+const G_HEAD = ['Grade', 'Trainer comments', 'Graded on']; // columns 8–10 of "Test answers", written only by trainers
+const GRADE_TXT = { yes: '✅ Yes', no: '❌ No', comments: '💬 Yes, with comments' };
 const D_HEAD = ['Trainee ID', 'Name', 'Avatar', 'Created', 'Updated', 'Parts', 'Data (continues to the right)'];
 const D_FIRST = 7;      // column where the progress data starts
 const PART = 45000;     // characters per cell (cells hold up to 50,000)
@@ -52,6 +54,8 @@ function doPost(e) {
     if (d.action === 'hm_board') return json({ ok: true, board: hangmanBoard(ss, d.mode) });
     if (d.action === 'hm_score') return locked(() => hangmanScore(ss, d));
     if (d.action === 'hm_delete') return trainerOnly(d) || locked(() => removeRows(ss, [hmSheetName(d.mode)], String(d.id || '')));
+    if (d.action === 'grade') return trainerOnly(d) || locked(() => gradeTest(ss, d));
+    if (d.action === 'grades') return json({ ok: true, grades: gradesOf(ss, String(d.id || '')) });
     if (d.action === 'trainee') return trainerOnly(d) || json(load(ss, String(d.id || ''))); // full progress, for the trainer dashboard
     if (d.action === 'load') return json(load(ss, String(d.id || '')));
     if (d.action === 'delete') return trainerOnly(d) || locked(() => removeTrainee(ss, String(d.id || '')));
@@ -83,7 +87,7 @@ function save(ss, d) {
     s.games || '', s.labs || '', s.tests || '', clip(s.chapters || ''), clip(progress)]);
   t.getRange(2, 5, Math.max(1, t.getLastRow() - 1), 1).setNumberFormat('0%');
 
-  const a = sheet(ss, ANSWERS, A_HEAD);
+  const a = answersSheet(ss);
   (d.written || []).forEach((w) => {
     upsert(a, [1, 3], [p.id, w.chapter], [p.id, safe(p.name), w.chapter, w.status || '', w.answered || '', now, clip(safe(w.text))]);
   });
@@ -160,6 +164,41 @@ function hangmanScore(ss, d) {
   }
   upsert(h, [1], [id], [id, safe(name), safe(pl.avatar), best, d.at ? new Date(d.at) : new Date(), runs]);
   return { ok: true };
+}
+
+// ---------- grading written tests (trainers) ----------
+function answersSheet(ss) {
+  const a = sheet(ss, ANSWERS, A_HEAD);
+  if (String(a.getRange(1, 8).getValue()) !== G_HEAD[0]) {
+    a.getRange(1, 8, 1, G_HEAD.length).setValues([G_HEAD]).setFontWeight('bold').setBackground('#FFF2CC');
+    a.setColumnWidth(9, 320);
+  }
+  return a;
+}
+
+function gradeTest(ss, d) {
+  const id = String(d.id || ''); const chapter = String(d.chapter || '');
+  const grade = d.grade === 'clear' ? '' : GRADE_TXT[d.grade];
+  if (!id || !chapter || grade === undefined) return { ok: false, error: 'bad grade' };
+  const a = answersSheet(ss);
+  const last = a.getLastRow();
+  if (last < 2) return { ok: false, error: 'not found' };
+  const v = a.getRange(2, 1, last - 1, 3).getValues();
+  for (let i = 0; i < v.length; i++) {
+    if (String(v[i][0]) === id && String(v[i][2]) === chapter) {
+      const now = new Date();
+      const comments = grade && d.grade === 'comments' ? clip(safe(String(d.comments || '').trim())) : '';
+      a.getRange(i + 2, 8, 1, 3).setValues([[grade, comments, grade ? now : '']]);
+      return { ok: true, at: now };
+    }
+  }
+  return { ok: false, error: 'not found' };
+}
+
+// A trainee's own grades (shown on their test pages).
+function gradesOf(ss, id) {
+  return rows(ss, ANSWERS).filter((r) => String(r['Trainee ID']) === id && r.Grade)
+    .map((r) => ({ chapter: r.Chapter, grade: r.Grade, comments: r['Trainer comments'] || '', at: r['Graded on'] }));
 }
 
 // ---------- one trainee's saved progress ----------
