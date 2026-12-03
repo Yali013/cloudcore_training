@@ -119,7 +119,8 @@
     });
     const li = levelInfo();
     return { overall: overallPct(), xp: P.xp, level: `${li.lvl} · ${li.title}`, terms: `${terms}/${termsAll}`, quizzes: `${qz}/${qzAll}`,
-      games: `${games}/${gamesAll}`, labs: `${labs}/${labsAll}`, tests: tests.join(', ') || '—', chapters: per.join('\n') };
+      games: `${games}/${gamesAll}`, labs: `${labs}/${labsAll}`, tests: tests.join(', ') || '—', chapters: per.join('\n'),
+      hangman: P.hm && P.hm.best ? { best: P.hm.best, runs: P.hm.runs || 0, at: P.hm.at || null } : null };
   }
   function syncPayload() {
     const p = me();
@@ -138,7 +139,7 @@
     // the page is closing: fire and forget (stays "dirty", so it's pushed again next visit to be sure)
     if (beacon && navigator.sendBeacon) { navigator.sendBeacon(SYNC.url, new Blob([body], { type: 'text/plain;charset=utf-8' })); return; }
     // text/plain keeps this a "simple" request (no CORS preflight), which Apps Script web apps accept
-    fetch(SYNC.url, { method: 'POST', body, headers: { 'Content-Type': 'text/plain;charset=utf-8' } })
+    return fetch(SYNC.url, { method: 'POST', body, headers: { 'Content-Type': 'text/plain;charset=utf-8' } })
       .then((r) => r.json()).then((d) => {
         if (!d.ok) throw new Error(d.error);
         if (seq === saveSeq) setSync(id, { dirty: false, synced: Date.now() });
@@ -443,7 +444,7 @@
   // ---------- router ----------
   function route() {
     const parts = location.hash.replace(/^#\/?/, '').split('/');
-    const page = ['glossary', 'progress', 'arcade', 'who'].includes(parts[0]) ? parts[0] : '';
+    const page = ['glossary', 'progress', 'arcade', 'who', 'hangman'].includes(parts[0]) ? parts[0] : '';
     document.querySelectorAll('.topnav a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#/' + page));
     if (parts[0] === 'trainer') return renderTrainer(parts[1] ? decodeURIComponent(parts[1]) : null);
     if (LOADING && me() && LOADING === me().id && parts[0] !== 'who') {
@@ -458,6 +459,7 @@
     if (parts[0] === 'glossary') return renderGlossary();
     if (parts[0] === 'progress') return renderProgress();
     if (parts[0] === 'arcade') return renderArcade();
+    if (parts[0] === 'hangman') return renderHangman();
     renderHome();
   }
   function rerender() { const y = window.scrollY; app.classList.add('no-anim'); route(); window.scrollTo(0, y); }
@@ -1422,6 +1424,7 @@
     }).join('');
     const chip = (act, val, cur, label, n) => `<button type="button" class="chip ${cur === val ? 'on' : ''}" data-act="${act}" data-v="${esc(val)}" aria-pressed="${cur === val}">${label}${n != null ? ` <span class="chip-n">${n}</span>` : ''}</button>`;
     app.innerHTML = `<div class="arcade"><div class="g-head">${MASCOT}<div><h1>🎮 Arcade</h1><p class="lead">${all.length} games, ${kinds.length} kinds. You've beaten ${done}. Every game also lives inside its chapter.</p></div></div>
+      <a class="hm-promo" href="#/hangman"><span class="big-emoji">🪢</span><span><b>Protocol Hangman</b><small>Survival mode with a team leaderboard. Your best: ${hmStats().best} round${hmStats().best === 1 ? '' : 's'}.</small></span><span class="btn sm">Play →</span></a>
       <div class="chips filter" aria-label="Filter by status">${chip('arcStatus', '', f.status, 'All')}${chip('arcStatus', 'todo', f.status, '🎯 To play', all.length - done)}${chip('arcStatus', 'done', f.status, '✔ Done', done)}</div>
       <div class="chips filter" aria-label="Filter by game type">${chip('arcType', '', f.type, '🎮 All types', all.length)}${kinds.map((t) => { const T = GAME_TYPES[t] || ['🎮', t]; return chip('arcType', t, f.type, `${T[0]} ${esc(T[1])}`, all.filter((g) => g.a.type === t).length); }).join('')}</div>
       ${blocks || `<div class="empty">No games match these filters. ${f.status === 'todo' ? 'You beat them all! 🏆' : ''}</div>`}</div>`;
@@ -1473,6 +1476,138 @@
       createProfile(name); toast(`Welcome, ${name}! 🎉`, 2200); confetti(80); location.hash = '#/';
     });
   }
+
+  // ---------- PROTOCOL HANGMAN (survival mode + leaderboard) ----------
+  const HM_WORDS = window.HANGMAN_WORDS || [];
+  const HM_MAX = 6; // misses allowed per round
+  const HM_TIERS = { 1: ['Easy', '#59C059'], 2: ['Medium', '#FFAB19'], 3: ['Hard', '#FF6680'] };
+  const hmTierFor = (round) => (round <= 5 ? 1 : round <= 12 ? 2 : 3);
+  let HM = null; // the current run: { round, wins, used, wi, guessed, misses, hint, state: play|won|lost, newBest }
+  const BOARD = { list: null, loading: false, err: '', at: 0 };
+  const hmStats = (prog) => Object.assign({ best: 0, runs: 0, at: 0 }, (prog || P).hm || {});
+  function hmPick(round) {
+    const want = hmTierFor(round);
+    let pool = HM_WORDS.map((_, i) => i).filter((i) => !HM.used.includes(i));
+    if (!pool.length) { HM.used = []; pool = HM_WORDS.map((_, i) => i); } // played them all: reshuffle
+    const exact = pool.filter((i) => HM_WORDS[i].tier === want);
+    const near = pool.filter((i) => Math.abs(HM_WORDS[i].tier - want) === 1);
+    const from = exact.length ? exact : near.length ? near : pool;
+    return from[Math.floor(Math.random() * from.length)];
+  }
+  function hmNewRound() {
+    HM.round++; HM.wi = hmPick(HM.round); HM.used.push(HM.wi);
+    HM.guessed = []; HM.misses = 0; HM.hint = false; HM.state = 'play';
+  }
+  function hmStart() { HM = { round: 0, wins: 0, used: [], newBest: false }; hmNewRound(); rerender(); }
+  const hmWord = () => HM_WORDS[HM.wi].w.toUpperCase();
+  const hmLetters = (w) => [...new Set(w.replace(/[^A-Z]/g, '').split(''))];
+  function hmGuess(c) {
+    if (!HM || HM.state !== 'play' || HM.guessed.includes(c)) return;
+    HM.guessed.push(c);
+    const w = hmWord();
+    if (w.includes(c)) beep(true); else { HM.misses++; beep(false); }
+    if (hmLetters(w).every((l) => HM.guessed.includes(l))) hmWin();
+    else if (HM.misses >= HM_MAX) hmLose();
+    rerender();
+  }
+  function hmUseHint() { if (HM && HM.state === 'play' && !HM.hint) { HM.hint = true; HM.misses++; if (HM.misses >= HM_MAX) hmLose(); rerender(); } }
+  function hmRecord(final) {
+    P.hm = hmStats();
+    if (final) P.hm.runs++;
+    if (HM.wins > P.hm.best) { P.hm.best = HM.wins; P.hm.at = Date.now(); HM.newBest = true; }
+    saveP();
+  }
+  function hmWin() {
+    HM.state = 'won'; HM.wins++;
+    const wasBest = hmStats().best; hmRecord(false);
+    confetti(HM.wins > wasBest && wasBest > 0 ? 120 : 40);
+  }
+  function hmLose() {
+    HM.state = 'lost'; hmRecord(true);
+    // save right away, then refresh the leaderboard
+    BOARD.at = 0;
+    Promise.resolve(syncNow()).then(() => loadBoard(true));
+  }
+  function hmNext() { if (HM && HM.state === 'won') { hmNewRound(); rerender(); } else if (!HM || HM.state === 'lost') hmStart(); }
+  function loadBoard(force) {
+    if (!SYNC.url || BOARD.loading || (!force && Date.now() - BOARD.at < 20000)) return;
+    BOARD.loading = true; BOARD.err = ''; BOARD.at = Date.now();
+    api({ action: 'hm_board' }).then((d) => { BOARD.list = (d.board || []).map((r) => ({ id: String(r.id), name: String(r.name || '?'), avatar: String(r.avatar || ''), best: Number(r.best) || 0, at: r.at })); })
+      .catch((e) => { BOARD.err = e.message === 'no profile' ? 'The leaderboard needs the latest sheet script.' : "Couldn't load the leaderboard right now."; })
+      .finally(() => { BOARD.loading = false; if (app.querySelector('.hm-page')) rerender(); });
+  }
+  function boardEntries() {
+    let list;
+    if (SYNC.url) list = (BOARD.list || []).slice();
+    else list = profiles.list.map((p) => { const h = hmStats(loadProgress(p.id)); return { id: p.id, name: p.name, avatar: avatar(p), best: h.best, at: h.at }; });
+    const p = me(); const mine = hmStats();
+    if (p && mine.best > 0) { // my own score is always current, even before the sheet catches up
+      const r = list.find((x) => x.id === p.id);
+      if (!r) list.push({ id: p.id, name: p.name, avatar: avatar(p), best: mine.best, at: mine.at });
+      else if (mine.best > r.best) Object.assign(r, { best: mine.best, at: mine.at });
+    }
+    return list.filter((r) => r.best > 0).sort((a, b) => b.best - a.best || new Date(a.at || 0) - new Date(b.at || 0));
+  }
+  function hmFigure(m) {
+    const part = (n, svg) => `<g class="hm-part ${m >= n ? 'on' : ''}">${svg}</g>`;
+    return `<svg class="hm-svg" viewBox="0 0 160 170" aria-label="${m} of ${HM_MAX} misses">
+      <g class="hm-gallows"><line x1="10" y1="160" x2="110" y2="160"/><line x1="35" y1="160" x2="35" y2="12"/><line x1="35" y1="12" x2="105" y2="12"/><line x1="105" y1="12" x2="105" y2="32"/><line x1="35" y1="40" x2="62" y2="12"/></g>
+      ${part(1, '<circle cx="105" cy="46" r="14"/>')}${part(2, '<line x1="105" y1="60" x2="105" y2="105"/>')}
+      ${part(3, '<line x1="105" y1="72" x2="85" y2="92"/>')}${part(4, '<line x1="105" y1="72" x2="125" y2="92"/>')}
+      ${part(5, '<line x1="105" y1="105" x2="88" y2="135"/>')}${part(6, '<line x1="105" y1="105" x2="122" y2="135"/>')}
+      ${m >= HM_MAX ? '<g class="hm-face"><line x1="99" y1="42" x2="103" y2="46"/><line x1="103" y1="42" x2="99" y2="46"/><line x1="107" y1="42" x2="111" y2="46"/><line x1="111" y1="42" x2="107" y2="46"/></g>' : ''}</svg>`;
+  }
+  function renderHangman() {
+    cur = null; loadBoard();
+    const mine = hmStats(); const p = me();
+    let game;
+    if (!HM) {
+      game = `<div class="hm-start"><div class="big-emoji">🪢</div><h2>Survive as many rounds as you can</h2>
+        <p>Each round is one protocol. Read the clue and guess its letters. You can miss <b>${HM_MAX}</b> times per round. Lose a round and your run is over.</p>
+        <p class="muted">Rounds 1–5 are easy, 6–12 medium, then it gets hard. 💡 Hints cost one miss.</p>
+        <p>${mine.best ? `Your best: <b>${mine.best}</b> round${mine.best === 1 ? '' : 's'} · ${mine.runs} run${mine.runs === 1 ? '' : 's'} played` : 'No runs yet. Set the first score!'}</p>
+        <button class="btn big" style="--c:#59C059" data-act="hmStart">▶ Start a run</button><p class="muted small">Tip: type letters on your keyboard; Enter for the next round.</p></div>`;
+    } else {
+      const W = HM_WORDS[HM.wi]; const word = hmWord(); const over = HM.state !== 'play';
+      const [tierName, tierColor] = HM_TIERS[W.tier] || HM_TIERS[1];
+      const slots = word.split('').map((c) => {
+        if (!/[A-Z]/.test(c)) return `<span class="hm-slot free">${esc(c)}</span>`;
+        const got = HM.guessed.includes(c);
+        return `<span class="hm-slot ${got ? 'got' : over ? 'missed' : ''}">${got || over ? c : ''}</span>`;
+      }).join('');
+      const kb = ['QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'].map((row) => `<div class="kb-row">${row.split('').map((c) => {
+        const used = HM.guessed.includes(c); const st = used ? (word.includes(c) ? 'c-g' : 'c-b') : '';
+        return `<button class="kb-key ${st}" data-act="hmKey" data-key="${c}" ${used || over ? 'disabled' : ''}>${c}</button>`;
+      }).join('')}</div>`).join('');
+      const lives = Array.from({ length: HM_MAX }, (_, i) => (i < HM_MAX - HM.misses ? '❤️' : '🖤')).join('');
+      const result = HM.state === 'won'
+        ? `<div class="hm-result ok"><b>✔ ${esc(W.w)}</b> = ${esc(W.name)}<p>Round ${HM.round} survived! ${HM.newBest ? '🏆 New personal best!' : ''}</p>
+            <button class="btn big" style="--c:#59C059" data-act="hmNext">Next round →</button></div>`
+        : HM.state === 'lost'
+          ? `<div class="hm-result bad"><b>💀 It was ${esc(W.w)}</b> = ${esc(W.name)}<p>Run over: you survived <b>${HM.wins}</b> round${HM.wins === 1 ? '' : 's'}.${HM.newBest ? ' 🏆 New personal best!' : ` Your best is ${mine.best}.`}</p>
+              <button class="btn big" style="--c:#4C97FF" data-act="hmStart">↻ Play again</button></div>` : '';
+      game = `<div class="hm-top"><span class="pill" style="--c:#4C97FF">Round ${HM.round}</span><span class="pill" style="--c:${tierColor}">${tierName}</span>
+          <span class="pill" style="--c:#9966FF">🔥 ${HM.wins} survived</span><span class="hm-lives" title="${HM_MAX - HM.misses} misses left">${lives}</span></div>
+        <div class="hm-main">${hmFigure(HM.misses)}
+          <div class="hm-clue"><span class="chip">${esc(W.cat)}</span><p dir="auto">${esc(W.clue)}</p>
+            ${HM.hint || over ? `<p class="hm-hint">💡 ${esc(W.hint)}</p>` : `<button class="btn sm ghost" data-act="hmHint" ${HM.misses >= HM_MAX - 1 ? 'disabled' : ''}>💡 Hint (costs a miss)</button>`}</div></div>
+        <div class="hm-word">${slots}</div>
+        ${over ? result : `<div class="kb">${kb}</div>`}`;
+    }
+    const rows = boardEntries();
+    const myRank = p ? rows.findIndex((r) => r.id === p.id) : -1;
+    const medal = (i) => ['🥇', '🥈', '🥉'][i] || `${i + 1}.`;
+    const list = rows.slice(0, 10).map((r, i) => `<li class="${p && r.id === p.id ? 'me' : ''}"><span class="hm-rank">${medal(i)}</span><span class="tr-av">${esc(r.avatar || '🙂')}</span><span class="hm-name" dir="auto">${esc(r.name)}</span><b>${r.best}</b></li>`).join('');
+    const board = `<h2>🏆 Leaderboard</h2><p class="muted small">Most rounds survived in one run${SYNC.url ? ', across all trainees' : ' (trainees on this computer)'}.</p>
+      ${BOARD.err ? `<p class="err small">${esc(BOARD.err)}</p>` : ''}
+      ${SYNC.url && !BOARD.list && BOARD.loading ? '<p class="muted">⏳ Loading…</p>' : list ? `<ol class="hm-board-list">${list}</ol>` : '<p class="muted">No scores yet. Be the first!</p>'}
+      ${myRank >= 10 ? `<p class="small">You: <b>#${myRank + 1}</b> with ${rows[myRank].best}</p>` : ''}
+      ${SYNC.url ? `<button class="btn sm ghost" data-act="hmBoard" ${BOARD.loading ? 'disabled' : ''}>↻ Refresh</button>` : ''}`;
+    app.innerHTML = `<div class="hm-page">
+      <div class="g-head">${MASCOT}<div><h1>🪢 Protocol Hangman</h1><p class="lead">Guess the protocol before the stick figure is complete. How many rounds can you survive?</p></div></div>
+      <div class="hm-grid"><section class="hm-game" data-hangman>${game}</section><aside class="hm-board">${board}</aside></div></div>`;
+  }
+
   // ---------- TRAINER DASHBOARD ----------
   const ago = (t) => {
     if (!t) return '—';
@@ -1925,6 +2060,11 @@
       }
       case 'progExport': exportProgress(); toast('⬇ Progress file downloaded'); break;
       case 'trRefresh': trainerLoad(); break;
+      case 'hmStart': hmStart(); break;
+      case 'hmNext': hmNext(); break;
+      case 'hmKey': el.blur(); hmGuess(el.dataset.key); break;
+      case 'hmHint': hmUseHint(); break;
+      case 'hmBoard': loadBoard(true); break;
       case 'tbOpenAll': case 'tbCloseAll': app.querySelectorAll('.tb-ch').forEach((d) => { d.open = act === 'tbOpenAll'; }); break;
       case 'trLock': trainerLogout(); location.hash = '#/'; break;
       case 'trSort': if (TR.sort === k) TR.dir = -TR.dir; else { TR.sort = k; TR.dir = k === 'name' ? 1 : -1; } rerender(); break;
@@ -1981,6 +2121,10 @@
   });
   document.addEventListener('keydown', (e) => {
     if ((e.target instanceof Element && e.target.matches('input, textarea, select')) || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (app.querySelector('[data-hangman]')) {
+      if (/^[a-z]$/i.test(e.key)) { e.preventDefault(); hmGuess(e.key.toUpperCase()); return; }
+      if (e.key === 'Enter' && (!HM || HM.state !== 'play')) { e.preventDefault(); hmNext(); return; }
+    }
     const wd = app.querySelector('[data-wordguess]');
     if (wd) {
       const c = e.key === 'Enter' ? '↵' : e.key === 'Backspace' ? '⌫' : e.key.length === 1 ? e.key.toUpperCase() : '';

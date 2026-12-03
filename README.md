@@ -20,6 +20,8 @@ Basic Storage has three interactive labs with 14 missions: disk anatomy, a RAID 
 
 Every chapter has a **📋 All terms** page listing the whole chapter on one screen, with a 🔎 research shortcut per term (printable). The orientation stresses that the cards are only the headline: trainees must research each term to understand what happens behind the scenes.
 
+**🪢 Protocol Hangman** (top bar, and on the Arcade page): a just-for-fun survival game. Each round is one protocol (mostly networking, plus storage, identity and email). The trainee guesses it from a clue, with 6 misses per round and an optional 💡 hint that costs a miss. Rounds 1–5 are easy, 6–12 medium, then hard. Losing a round ends the run. The **leaderboard** ranks everyone by the most rounds survived in one run. It's kept in the sheet's **Hangman** tab (on this computer only when there's no sheet). Edit the word list in `js/hangman.js`. Hangman doesn't give XP or count toward course progress.
+
 **Aa Font & text size** (top bar): six fonts, including an extra-legible one and Lexend for easier reading, plus four text sizes. The choice is saved per browser, like 🌙 dark mode.
 
 ## Trainee tracking

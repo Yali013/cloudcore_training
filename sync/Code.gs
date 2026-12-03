@@ -9,6 +9,7 @@
  *                       a trainee whose row is deleted here is removed from the site too.
  *   • "Test answers"  – one row per trainee per chapter test (their written answers)
  *   • "Progress data" – (hidden) each trainee's full saved progress. Don't edit it by hand.
+ *   • "Hangman"       – Protocol Hangman leaderboard: each trainee's best run.
  *
  * SHARED_KEY must match the key in js/sync-config.js on the site.
  *
@@ -22,6 +23,8 @@ const SHARED_KEY = 'cca-2j9B52q-sF8hZSb38Asb0D0U';
 const TRAINEES = 'Trainees';
 const ANSWERS = 'Test answers';
 const DATA = 'Progress data';
+const HANGMAN = 'Hangman';
+const H_HEAD = ['Trainee ID', 'Name', 'Avatar', 'Best rounds', 'Best on', 'Runs played'];
 const T_HEAD = ['Trainee ID', 'Name', 'Avatar', 'Last update', 'Overall %', 'XP', 'Level', 'Terms learned',
   'Quizzes passed', 'Mini-games', 'Labs done', 'Tests submitted', 'Progress per chapter', 'Progress JSON'];
 const A_HEAD = ['Trainee ID', 'Name', 'Chapter', 'Status', 'Answered', 'Last update', 'Questions & answers'];
@@ -43,6 +46,7 @@ function doPost(e) {
   try {
     if (d.action === 'list') return trainerOnly(d) || json({ ok: true, trainees: summaries(ss), answers: rows(ss, ANSWERS), at: new Date() });
     if (d.action === 'roster') return json({ ok: true, trainees: roster(ss) });
+    if (d.action === 'hm_board') return json({ ok: true, board: hangmanBoard(ss) });
     if (d.action === 'trainee') return trainerOnly(d) || json(load(ss, String(d.id || ''))); // full progress, for the trainer dashboard
     if (d.action === 'load') return json(load(ss, String(d.id || '')));
     if (d.action === 'delete') return trainerOnly(d) || locked(() => removeTrainee(ss, String(d.id || '')));
@@ -79,6 +83,13 @@ function save(ss, d) {
     upsert(a, [1, 3], [p.id, w.chapter], [p.id, safe(p.name), w.chapter, w.status || '', w.answered || '', now, clip(safe(w.text))]);
   });
 
+  // Protocol Hangman leaderboard
+  if (s.hangman && Number(s.hangman.best) > 0) {
+    const h = sheet(ss, HANGMAN, H_HEAD);
+    upsert(h, [1], [p.id], [p.id, safe(p.name), safe(p.avatar), Math.min(Number(s.hangman.best) || 0, 999),
+      s.hangman.at ? new Date(s.hangman.at) : now, Number(s.hangman.runs) || 0]);
+  }
+
   // full progress, split over as many cells as needed ("~" prefix keeps every piece plain text)
   const parts = [];
   for (let i = 0; i < progress.length; i += PART) parts.push('~' + progress.slice(i, i + PART));
@@ -108,6 +119,7 @@ function saveProfile(ss, d) {
   set(ss.getSheetByName(TRAINEES), 2, 3);
   set(ss.getSheetByName(DATA), 2, 3);
   set(ss.getSheetByName(ANSWERS), 2, 0);
+  set(ss.getSheetByName(HANGMAN), 2, 3);
   return { ok: true };
 }
 
@@ -116,6 +128,15 @@ function roster(ss) {
   return rows(ss, TRAINEES).map((r) => ({
     id: String(r['Trainee ID']), name: r.Name, avatar: r.Avatar, updated: r['Last update'],
     xp: r.XP, overall: r['Overall %'] }));
+}
+
+// ---------- Protocol Hangman leaderboard (best first; on a tie, whoever got there first) ----------
+function hangmanBoard(ss) {
+  return rows(ss, HANGMAN)
+    .map((r) => ({ id: String(r['Trainee ID']), name: r.Name, avatar: r.Avatar, best: Number(r['Best rounds']) || 0, at: r['Best on'] }))
+    .filter((r) => r.best > 0)
+    .sort((a, b) => b.best - a.best || new Date(a.at) - new Date(b.at))
+    .slice(0, 50);
 }
 
 // ---------- one trainee's saved progress ----------
@@ -160,7 +181,7 @@ function summaries(ss) {
 function removeTrainee(ss, id) {
   if (!id) return { ok: false, error: 'no id' };
   let n = 0;
-  [TRAINEES, ANSWERS, DATA].forEach((name) => {
+  [TRAINEES, ANSWERS, DATA, HANGMAN].forEach((name) => {
     const sh = ss.getSheetByName(name);
     if (!sh || sh.getLastRow() < 2) return;
     const ids = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues();
