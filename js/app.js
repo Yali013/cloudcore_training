@@ -1520,6 +1520,7 @@
   const hmStats = (prog, mode = 'acr') => Object.assign({ best: 0, runs: 0, at: 0 }, (prog || P)[STAT_KEY[mode]] || {});
   // Anyone can play: a selected trainee plays as themselves, everyone else picks a player name (saved in this browser).
   const KEY_GUEST = 'cca_hm_guest';
+  const KEY_SEEN = 'cca_hm_seen'; // words already shown in this browser, per mode, so new runs start with new ones
   const hmGuest = () => store.get(KEY_GUEST);
   const guestStats = (g, mode) => Object.assign({ best: 0, runs: 0, at: 0 }, g ? (mode === 'full' ? g.full : { best: g.best, runs: g.runs, at: g.at }) || {} : {});
   function hmPlayer() {
@@ -1544,8 +1545,16 @@
     if (!pool.length) { HM.used = []; pool = all; } // played them all: reshuffle
     const exact = pool.filter((i) => HM_WORDS[i].tier === want);
     const near = pool.filter((i) => Math.abs(HM_WORDS[i].tier - want) === 1);
-    const from = exact.length ? exact : near.length ? near : pool;
-    return from[Math.floor(Math.random() * from.length)];
+    let from = exact.length ? exact : near.length ? near : pool;
+    // across runs: prefer words this browser hasn't shown yet; once a whole level has been seen, start that level over
+    const seen = store.get(KEY_SEEN) || {}; const mine = seen[HM.mode] || [];
+    const fresh = from.filter((i) => !mine.includes(HM_WORDS[i].w));
+    if (fresh.length) from = fresh;
+    else { const lvl = new Set(from.map((i) => HM_WORDS[i].w)); seen[HM.mode] = mine.filter((w) => !lvl.has(w)); }
+    const pick = from[Math.floor(Math.random() * from.length)];
+    seen[HM.mode] = (seen[HM.mode] || mine).filter((w) => w !== HM_WORDS[pick].w).concat(HM_WORDS[pick].w);
+    store.set(KEY_SEEN, seen);
+    return pick;
   }
   function hmNewRound() {
     HM.round++; HM.wi = hmPick(HM.round); HM.used.push(HM.wi);
