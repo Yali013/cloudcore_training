@@ -1509,7 +1509,6 @@
   const HM_MAX = 6; // misses allowed per round
   const HM_TIERS = { 1: ['Easy', '#59C059'], 2: ['Medium', '#FFAB19'], 3: ['Hard', '#FF6680'] };
   const HM_MODES = { acr: ['🔤', 'Acronym', 'Guess the acronym from a clue'], full: ['📜', 'Full name', 'Spell out the whole name, no clues'] };
-  const hmTierFor = (round) => (round <= 5 ? 1 : round <= 12 ? 2 : 3);
   let HM = null; // the current run: { mode, round, wins, used, wi, guessed, misses, hint, state: play|won|lost, newBest }
   let hmView = 'acr'; // which leaderboard is showing
   const BOARDS = { acr: { list: null, loading: false, err: '', at: 0 }, full: { list: null, loading: false, err: '', at: 0 } };
@@ -1538,14 +1537,10 @@
     return api({ action: 'hm_score', mode, player: { id: pl.id, name: pl.name, avatar: pl.avatar }, best: m.best, runs: m.runs, at: m.at }).catch(() => {});
   }
   function hmPick(round) {
-    const want = hmTierFor(round);
     const all = HM_WORDS.map((_, i) => i).filter((i) => hmFits(HM_WORDS[i], HM.mode));
     let pool = all.filter((i) => !HM.used.includes(i));
     if (!pool.length) { HM.used = []; pool = all; } // played them all: reshuffle
-    const exact = pool.filter((i) => HM_WORDS[i].tier === want);
-    const near = pool.filter((i) => Math.abs(HM_WORDS[i].tier - want) === 1);
-    const from = exact.length ? exact : near.length ? near : pool;
-    return from[Math.floor(Math.random() * from.length)];
+    return pool[Math.floor(Math.random() * pool.length)]; // any word, any round: no easy-to-hard order
   }
   function hmNewRound() {
     HM.round++; HM.wi = hmPick(HM.round); HM.used.push(HM.wi);
@@ -1683,7 +1678,7 @@
         <p class="muted small">Are you a trainee? <a href="#/who">Pick your trainee name</a> instead, so your score is kept with your progress.</p></div>`;
     } else if (!HM) {
       game = `<div class="hm-start"><div class="big-emoji">🪢</div><h2>Survive as many rounds as you can</h2>${who}
-        <p>Each round is one protocol. You can miss <b>${HM_MAX}</b> times per round. Lose a round and your run is over. Rounds 1–5 are easy, 6–12 medium, then it gets hard.</p>
+        <p>Each round is one protocol. You can miss <b>${HM_MAX}</b> times per round. Lose a round and your run is over. Words come in random order: any round can be easy or hard.</p>
         <div class="hm-modes">${Object.entries(HM_MODES).map(([k, [ico, name, desc]]) => `<button class="hm-mode" data-act="hmStart" data-v="${k}"><span class="big-emoji">${ico}</span><b>${name}</b><small>${desc}</small><small class="muted">${bestTxt(k)}</small></button>`).join('')}</div>
         <p class="muted small">In full-name mode, the word <b>PROTOCOL</b> is filled in for you, and its letters don't count as hits. 💡 Hints cost one miss. Type on your keyboard; Enter for the next round.</p></div>`;
     } else {
